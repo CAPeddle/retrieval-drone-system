@@ -22,7 +22,7 @@ contradicts an ADR without acknowledging it is invalid.
 | ADR-002 | ZeroMQ transport | PUB/SUB, core BINDs, consumers CONNECT, `ZMQ_SNDHWM=1`, `ZMQ_CONFLATE=1`, `ZMQ_LINGER=0`. |
 | ADR-003 | Graceful coordinate degradation | Three tiers (`Full3D_World`, `Plane2D_World`, `ImagePixels`). v0.3 ships only `Plane2D_World`. |
 | ADR-004 | Hybrid calibration lifecycle | Three phases. v0.3 implements Phases 1–2; Phase 3 deferred to ADR-009. |
-| ADR-005 | Active laser modulation | 15 Hz, 50/50 duty, 4-frame PSD correlation, IR laser preferred. |
+| ADR-005 | Active laser modulation | 15 Hz, 50/50 duty, 8-frame (two-period) PSD correlation, IR laser preferred. |
 | ADR-006 | FloorPlane2D world frame | Origin at primary Charuco corner, X along long edge, right-handed, Z up. |
 | ADR-007 | `safe_for_control` predicate | 8 clauses, single-snapshot evaluation, asymmetric hysteresis on flip-to-true. |
 | ADR-008 | LaserController adapter | Separate Python process, owns serial to laser MCU, failsafe-off. |

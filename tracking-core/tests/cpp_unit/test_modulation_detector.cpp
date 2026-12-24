@@ -128,17 +128,29 @@ TEST(ModulationDetector, RejectsStepAtEveryWindowOffset) {
     // The KTD-1 gate: a single luminance step, wherever it lands in the window,
     // must never be admitted. Sliding the window across the step at each start
     // offset places the transition at every in-window position.
+    // The area cap must not be what makes this pass: lift max_cluster_size_px to
+    // the whole frame so a mass admission cannot be absorbed by the area filter,
+    // and assert zero ambiguity so scattered leakage cannot pass as fail-closed.
+    // Same criterion psd_strategy_bench.cpp already applies to the raw mask.
+    auto cfg = MakeConfig();
+    cfg.max_cluster_size_px = kRows * kCols;
     for (int offset = 8; offset <= 16; ++offset) {
-        ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+        ModulationDetector d(cfg, kFps, kRows, kCols);
         const auto r = RunDetector(d, modulation_fixture::static_step(4, offset, 24));
         EXPECT_EQ(CountDetections(r), 0) << "step at offset " << offset << " fired";
+        EXPECT_EQ(d.ambiguous_detections(), 0u) << "step at offset " << offset
+                                                << " leaked as ambiguity";
     }
 }
 
 TEST(ModulationDetector, RejectsTranslatingEdge) {
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    // Area cap lifted to the whole frame for the same reason as the step gate.
+    auto cfg = MakeConfig();
+    cfg.max_cluster_size_px = kRows * kCols;
+    ModulationDetector d(cfg, kFps, kRows, kCols);
     const auto r = RunDetector(d, modulation_fixture::translating_edge(5, 16));
     EXPECT_EQ(CountDetections(r), 0);
+    EXPECT_EQ(d.ambiguous_detections(), 0u);
 }
 
 TEST(ModulationDetector, RejectsOffFrequencyInterferer) {

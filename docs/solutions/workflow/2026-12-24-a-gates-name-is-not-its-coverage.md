@@ -14,6 +14,11 @@ component: detection
 
 ## Summary
 
+> **Update, PR #22:** `test_safety_replay.cpp` now also contains suites that run the
+> real detector (`LaserDetectorChain`, `LaserDetectorReplayGate`), so the grep below
+> finds hits. The lesson stands: `SafetyReplayGate`, the ADR-007 gate itself, still does
+> not exercise the detector. Check the suite, not only the file.
+
 The ADR-007 replay gate does not exercise `ModulationDetector`. It never
 instantiates it. Laser observations reach the predicate through an **injected**
 test helper, `laser_at_floor()`, and the string `modulation_detector` appears

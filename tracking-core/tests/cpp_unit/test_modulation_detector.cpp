@@ -3,14 +3,18 @@
 // scenarios (step at every offset, translating edge, off-bin interferer) are
 // first-class gates: the two-period window plus the purity floor must produce
 // ZERO detections on any transient a naive single-period detector would fire on
-// (KTD-1). All thresholds here are the provisional config defaults (R14).
+// (KTD-1). Thresholds and frame rate come from the shipped tracking_core.yaml, never
+// from numbers repeated here: they are provisional (R14), and re-deriving them must
+// re-run this suite against the new values.
 
+#include "config.hpp"
 #include "modulation_detector.hpp"
 #include "modulation_fixture.hpp"
 
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
 
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -21,20 +25,23 @@ using modulation_fixture::Frame;
 using tracking::LaserObservation;
 using tracking::ModulationDetector;
 
-constexpr int kFps = 60;
 constexpr int kRows = modulation_fixture::kRows;
 constexpr int kCols = modulation_fixture::kCols;
 
-tracking::LaserConfig MakeConfig() {
-    tracking::LaserConfig c;
-    c.modulation_frequency_hz = 15.0;
-    c.modulation_duty_cycle = 0.5;
-    c.psd_power_min = 2500.0;
-    c.psd_purity_min = 0.5;
-    c.min_cluster_size_px = 4;
-    c.max_cluster_size_px = 6000;
-    c.grace_period_cycles = 2;
-    return c;
+const tracking::Config& Shipped() {
+    static const tracking::Config config =
+        tracking::Config::load(TRACKING_CORE_CONFIG_TEMPLATE);
+    return config;
+}
+
+ModulationDetector MakeDetector(const tracking::LaserConfig& laser = Shipped().laser) {
+    return ModulationDetector(laser, Shipped().camera.target_fps, kRows, kCols);
+}
+
+// Dot amplitude whose centre power is `factor` times the shipped power floor. A
+// two-period 50/50 square wave of amplitude a carries |X2|^2 = 8 a^2 at N = 8.
+double AmplitudeAtPowerFloorTimes(double factor) {
+    return std::sqrt(factor * Shipped().laser.psd_power_min / 8.0);
 }
 
 // Pushes every frame and records detect() after each — the per-frame sliding
@@ -60,6 +67,19 @@ int CountDetections(const std::vector<std::optional<LaserObservation>>& r) {
     return n;
 }
 
+// Rejection means nothing was admitted at all, not that something was admitted and
+// then discarded: the area cap is lifted to the whole frame so it cannot absorb a
+// mass admission, and zero ambiguity is required so scattered leakage cannot pass
+// as fail-closed.
+void ExpectNothingAdmitted(const std::vector<Frame>& frames) {
+    tracking::LaserConfig cfg = Shipped().laser;
+    cfg.max_cluster_size_px = kRows * kCols;
+    ModulationDetector d = MakeDetector(cfg);
+    EXPECT_EQ(CountDetections(RunDetector(d, frames)), 0);
+    EXPECT_EQ(d.ambiguous_detections(), 0u);
+    EXPECT_TRUE(d.grace_complete()) << "no window was ever evaluated";
+}
+
 // A synchronized second disc painted onto ON frames — a second modulated cluster
 // for the fail-closed test. Painted opaque so it forms its own component.
 void PaintSecondDot(std::vector<Frame>& frames, cv::Point centre, int radius,
@@ -73,12 +93,18 @@ void PaintSecondDot(std::vector<Frame>& frames, cv::Point centre, int radius,
 
 // ─── U3: detection and rejection ─────────────────────────────────────────────
 
+TEST(ModulationDetector, ShippedFrameRateMatchesTheFixture) {
+    // The fixture samples its square waves at a fixed rate. If the shipped capture
+    // rate moves, every sequence below stops representing 15 Hz.
+    EXPECT_DOUBLE_EQ(Shipped().camera.target_fps, modulation_fixture::kFps);
+}
+
 TEST(ModulationDetector, DetectsTrueModulatedDot) {
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::modulated_dot(1, spec, 16));
 
     ASSERT_GT(CountDetections(r), 0);
@@ -86,6 +112,44 @@ TEST(ModulationDetector, DetectsTrueModulatedDot) {
     ASSERT_TRUE(r[15].has_value());
     EXPECT_NEAR(r[15]->centroid_px.x, spec.cx, 1.0);
     EXPECT_NEAR(r[15]->centroid_px.y, spec.cy, 1.0);
+    // A clean on-bin tone scores purity 1 and carries 8 a^2 at the dot centre.
+    EXPECT_NEAR(r[15]->purity, 1.0, 0.05);
+    EXPECT_NEAR(r[15]->psd_power / (8.0 * spec.amplitude * spec.amplitude), 1.0, 0.25);
+}
+
+TEST(ModulationDetector, ColourFramesDetectTheSameAsGray) {
+    // The camera path delivers BGR; every other test here feeds single-channel.
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    auto frames = modulation_fixture::modulated_dot(1, spec, 8);
+    ModulationDetector gray = MakeDetector();
+    const auto expected = RunDetector(gray, frames).back();
+    for (Frame& f : frames) {
+        cv::cvtColor(f.image, f.image, cv::COLOR_GRAY2BGR);
+    }
+    ModulationDetector colour = MakeDetector();
+    const auto actual = RunDetector(colour, frames).back();
+
+    ASSERT_TRUE(expected.has_value());
+    ASSERT_TRUE(actual.has_value());
+    EXPECT_EQ(actual->centroid_px, expected->centroid_px);
+    EXPECT_DOUBLE_EQ(actual->psd_power, expected->psd_power);
+}
+
+TEST(ModulationDetector, FindsDimDotBesideBrighterStaticBlob) {
+    // ADR-005: the brightest pixel is not the laser. A brightness prefilter would
+    // lock onto the saturated blob and miss the dot.
+    DotSpec dim;
+    dim.cx = 200.0;
+    dim.cy = 240.0;
+    dim.amplitude = AmplitudeAtPowerFloorTimes(2.9);
+    ModulationDetector d = MakeDetector();
+    const auto r = RunDetector(d, modulation_fixture::bright_clutter_scene(19, dim, 16));
+    ASSERT_TRUE(r[15].has_value());
+    EXPECT_NEAR(r[15]->centroid_px.x, dim.cx, 1.0);
+    EXPECT_NEAR(r[15]->centroid_px.y, dim.cy, 1.0);
 }
 
 TEST(ModulationDetector, NoOutputBeforeGraceComplete) {
@@ -93,7 +157,7 @@ TEST(ModulationDetector, NoOutputBeforeGraceComplete) {
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::modulated_dot(1, spec, 16));
     // detection_start == 8: no observation is possible before the 8th push.
     for (int i = 0; i < 7; ++i) {
@@ -106,9 +170,7 @@ TEST(ModulationDetector, NoOutputBeforeGraceComplete) {
 TEST(ModulationDetector, RejectsStaticScene) {
     // static_step with an offset beyond the clip is a constant field — no
     // modulation, no detection.
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
-    const auto r = RunDetector(d, modulation_fixture::static_step(2, /*offset=*/100, 16));
-    EXPECT_EQ(CountDetections(r), 0);
+    ExpectNothingAdmitted(modulation_fixture::static_step(2, /*offset=*/100, 16));
 }
 
 TEST(ModulationDetector, RejectsThirtyHzAlternation) {
@@ -119,62 +181,45 @@ TEST(ModulationDetector, RejectsThirtyHzAlternation) {
     spec.cy = 240.0;
     spec.amplitude = 80.0;
     spec.freq_hz = 30.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
-    const auto r = RunDetector(d, modulation_fixture::modulated_dot(3, spec, 16));
-    EXPECT_EQ(CountDetections(r), 0);
+    ExpectNothingAdmitted(modulation_fixture::modulated_dot(3, spec, 16));
 }
 
 TEST(ModulationDetector, RejectsStepAtEveryWindowOffset) {
     // The KTD-1 gate: a single luminance step, wherever it lands in the window,
     // must never be admitted. Sliding the window across the step at each start
-    // offset places the transition at every in-window position.
-    // The area cap must not be what makes this pass: lift max_cluster_size_px to
-    // the whole frame so a mass admission cannot be absorbed by the area filter,
-    // and assert zero ambiguity so scattered leakage cannot pass as fail-closed.
-    // Same criterion psd_strategy_bench.cpp already applies to the raw mask.
-    auto cfg = MakeConfig();
-    cfg.max_cluster_size_px = kRows * kCols;
+    // offset places the transition at every in-window position. This holds for the
+    // fixture's 78-level step; ambient changes close to the power floor do leak
+    // (LaserDetectorChain.DimLuminanceStep... and RepeatingDimFlash...).
     for (int offset = 8; offset <= 16; ++offset) {
-        ModulationDetector d(cfg, kFps, kRows, kCols);
-        const auto r = RunDetector(d, modulation_fixture::static_step(4, offset, 24));
-        EXPECT_EQ(CountDetections(r), 0) << "step at offset " << offset << " fired";
-        EXPECT_EQ(d.ambiguous_detections(), 0u) << "step at offset " << offset
-                                                << " leaked as ambiguity";
+        SCOPED_TRACE(offset);
+        ExpectNothingAdmitted(modulation_fixture::static_step(4, offset, 24));
     }
 }
 
 TEST(ModulationDetector, RejectsTranslatingEdge) {
-    // Area cap lifted to the whole frame for the same reason as the step gate.
-    auto cfg = MakeConfig();
-    cfg.max_cluster_size_px = kRows * kCols;
-    ModulationDetector d(cfg, kFps, kRows, kCols);
-    const auto r = RunDetector(d, modulation_fixture::translating_edge(5, 16));
-    EXPECT_EQ(CountDetections(r), 0);
-    EXPECT_EQ(d.ambiguous_detections(), 0u);
+    ExpectNothingAdmitted(modulation_fixture::translating_edge(5, 16));
 }
 
 TEST(ModulationDetector, RejectsOffFrequencyInterferer) {
+    // 20 Hz decoheres across two 15 Hz periods -> fails the purity gate.
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
-    // 20 Hz decoheres across two 15 Hz periods -> fails the purity gate.
-    const auto r = RunDetector(d, modulation_fixture::off_frequency_dot(6, spec, 16, 20.0));
-    EXPECT_EQ(CountDetections(r), 0);
+    ExpectNothingAdmitted(modulation_fixture::off_frequency_dot(6, spec, 16, 20.0));
 }
 
 TEST(ModulationDetector, DimDotAtFloorBoundary) {
     DotSpec below;
     below.cx = 200.0;
     below.cy = 240.0;
-    below.amplitude = 14.0;  // centre power ~8*14^2 = 1568 < 2500 floor
-    ModulationDetector d_below(MakeConfig(), kFps, kRows, kCols);
+    below.amplitude = AmplitudeAtPowerFloorTimes(0.6);
+    ModulationDetector d_below = MakeDetector();
     EXPECT_EQ(CountDetections(RunDetector(d_below, modulation_fixture::modulated_dot(7, below, 16))), 0);
 
     DotSpec above = below;
-    above.amplitude = 30.0;  // centre power ~8*30^2 = 7200 > floor
-    ModulationDetector d_above(MakeConfig(), kFps, kRows, kCols);
+    above.amplitude = AmplitudeAtPowerFloorTimes(2.9);
+    ModulationDetector d_above = MakeDetector();
     EXPECT_GT(CountDetections(RunDetector(d_above, modulation_fixture::modulated_dot(7, above, 16))), 0);
 }
 
@@ -185,7 +230,7 @@ TEST(ModulationDetector, DetectsFractionalPhaseDot) {
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 100.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::fractional_phase_dot(8, spec, 16));
     EXPECT_GT(CountDetections(r), 0);
 }
@@ -197,7 +242,7 @@ TEST(ModulationDetector, DetectsOnBinInterfererAsExpected) {
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::on_bin_interferer(9, spec, 16, 45.0));
     EXPECT_GT(CountDetections(r), 0);
 }
@@ -212,11 +257,31 @@ TEST(ModulationDetector, SequenceGapFlushesAndRefills) {
     auto frames = modulation_fixture::modulated_dot(10, spec, 16);
     modulation_fixture::inject_sequence_gap(frames, /*at_index=*/8, /*missing=*/3);
 
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, frames);
     EXPECT_GE(d.flush_count(), 1u);
     // The push at frame 8 breaks contiguity -> flush; the next full window is
     // frames 8..15, so detection cannot resume until frame 15.
+    for (int i = 8; i <= 14; ++i) {
+        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " fired during refill";
+    }
+    EXPECT_TRUE(r[15].has_value());
+}
+
+TEST(ModulationDetector, SequenceGapAloneFlushes) {
+    // A dropped frame whose timestamps still look nominal. inject_sequence_gap also
+    // moves the clock, so there the gap ceiling would hide a missing sequence check.
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    auto frames = modulation_fixture::modulated_dot(10, spec, 16);
+    for (std::size_t i = 8; i < frames.size(); ++i) {
+        ++frames[i].meta.sequence_number;
+    }
+    ModulationDetector d = MakeDetector();
+    const auto r = RunDetector(d, frames);
+    EXPECT_EQ(d.flush_count(), 1u);
     for (int i = 8; i <= 14; ++i) {
         EXPECT_FALSE(r[i].has_value()) << "frame " << i << " fired during refill";
     }
@@ -232,7 +297,7 @@ TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     // A 2x-period stall at frame 8 exceeds the 1.5x gap ceiling.
     modulation_fixture::inject_capture_stall(frames, /*at_index=*/8,
                                              2 * modulation_fixture::kFramePeriodNs);
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, frames);
     EXPECT_GE(d.flush_count(), 1u);
     for (int i = 8; i <= 14; ++i) {
@@ -241,32 +306,24 @@ TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     EXPECT_TRUE(r[15].has_value());
 }
 
-TEST(ModulationDetector, ExplicitFlushEmitsNothingUntilFullRefill) {
-    // This is the wrap path (U5): the main loop calls flush() when a frame
-    // carries FrameMetadata.wrapped, and detection resumes only after a full
-    // refill of contiguous admitted frames.
+TEST(ModulationDetector, WrapMarkerStartsANewWindow) {
+    // A replay loop restart as the capture thread stamps it: sequence numbers and
+    // timestamps run straight on, so the marker is the only evidence of the seam.
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    const auto frames = modulation_fixture::modulated_dot(12, spec, 24);
+    auto frames = modulation_fixture::modulated_dot(12, spec, 24);
+    frames[12].meta.wrapped = true;
 
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
-    std::vector<std::optional<LaserObservation>> r;
-    for (int i = 0; i < 24; ++i) {
-        // The U6 seam order: push, then flush if the frame carries the wrap
-        // marker, then detect. Frame 12 is the "wrapped" frame here.
-        d.push_frame(frames[i].image, frames[i].meta);
-        if (i == 12) {
-            d.flush();
-        }
-        r.push_back(d.detect());
-    }
+    ModulationDetector d = MakeDetector();
+    const auto r = RunDetector(d, frames);
+    EXPECT_EQ(d.flush_count(), 1u);
     EXPECT_TRUE(r[11].has_value());  // detecting normally before the wrap
-    for (int i = 12; i <= 19; ++i) {
-        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " fired during post-flush refill";
+    for (int i = 12; i <= 18; ++i) {
+        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " used a window spanning the wrap";
     }
-    EXPECT_TRUE(r[20].has_value());  // 8 contiguous frames after flush -> resumes
+    EXPECT_TRUE(r[19].has_value());  // the wrapped frame is frame 1 of the new window
 }
 
 TEST(ModulationDetector, SweepAwayTailCeasesWithinFourFrames) {
@@ -277,7 +334,7 @@ TEST(ModulationDetector, SweepAwayTailCeasesWithinFourFrames) {
     spec.cy = 240.0;
     spec.amplitude = 80.0;
     const int present = 12;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::departing_dot(13, spec, present, 24));
 
     EXPECT_GT(CountDetections(r), 0);  // it did detect while present
@@ -298,7 +355,7 @@ TEST(ModulationDetector, TwoModulatedClustersFailClosed) {
     // A second synchronized modulated disc far from the first.
     PaintSecondDot(frames, cv::Point(450, 240), /*radius=*/5, /*value=*/110, 15.0);
 
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, frames);
     EXPECT_TRUE(r[15].has_value() == false)
         << "two clusters must fail closed (no observation)";
@@ -307,24 +364,24 @@ TEST(ModulationDetector, TwoModulatedClustersFailClosed) {
 
 TEST(ModulationDetector, ClusterBelowMinAreaRejected) {
     // A normal dot's cluster (~tens of px) is below a 500 px minimum -> rejected.
-    tracking::LaserConfig cfg = MakeConfig();
+    tracking::LaserConfig cfg = Shipped().laser;
     cfg.min_cluster_size_px = 500;
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(cfg, kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector(cfg);
     EXPECT_EQ(CountDetections(RunDetector(d, modulation_fixture::modulated_dot(15, spec, 16))), 0);
 }
 
 TEST(ModulationDetector, ClusterAboveMaxAreaRejected) {
-    tracking::LaserConfig cfg = MakeConfig();
+    tracking::LaserConfig cfg = Shipped().laser;
     cfg.max_cluster_size_px = 10;  // any real dot exceeds this
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    ModulationDetector d(cfg, kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector(cfg);
     EXPECT_EQ(CountDetections(RunDetector(d, modulation_fixture::modulated_dot(16, spec, 16))), 0);
 }
 
@@ -335,7 +392,7 @@ TEST(ModulationDetector, SaturatedBloomCentroidBiasBounded) {
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::saturated_dot(17, spec, 16, /*aniso_x=*/2.0));
     ASSERT_TRUE(r[15].has_value());
     EXPECT_LT(std::abs(r[15]->centroid_px.x - spec.cx), 3.0);
@@ -350,7 +407,7 @@ TEST(ModulationDetector, PeakBrightnessSampledFromOnFrames) {
     spec.cy = 240.0;
     spec.amplitude = 80.0;
     ASSERT_FALSE(modulation_fixture::square_on(15.0, 0.0, 15));  // newest is OFF
-    ModulationDetector d(MakeConfig(), kFps, kRows, kCols);
+    ModulationDetector d = MakeDetector();
     const auto r = RunDetector(d, modulation_fixture::modulated_dot(18, spec, 16));
     ASSERT_TRUE(r[15].has_value());
     // ON-frame brightness ~ background(12) + amplitude(80); a dark-frame read

@@ -5,6 +5,7 @@
 #include "coordinate_mapper.hpp"
 #include "homography_loader.hpp"
 #include "frame_quality.hpp"
+#include "modulation_detector.hpp"
 #include "export_thread.hpp"
 #include "frame_ring_buffer.hpp"
 #include "frame_source.hpp"
@@ -135,6 +136,9 @@ int main(int argc, char** argv) {
 
         tracking::BallDetector ball_detector(config.ball, config.camera.height,
                                              config.camera.width);
+        tracking::ModulationDetector laser_detector(config.laser, config.camera.target_fps,
+                                                    config.camera.height,
+                                                    config.camera.width);
         tracking::Tracker tracker(config.track, config.gating);
         std::vector<tracking::Observation> observations;
         observations.reserve(tracking::Tracker::kMaxObservations);
@@ -159,6 +163,8 @@ int main(int argc, char** argv) {
         std::uint64_t rejected_at_last_report = 0;
         std::uint64_t captured_at_last_report = 0;
         std::uint64_t failures_at_last_report = 0;
+        std::uint64_t flushes_at_last_report = 0;
+        std::uint64_t ambiguous_at_last_report = 0;
 
         std::signal(SIGINT, handle_stop_signal);
         std::signal(SIGTERM, handle_stop_signal);
@@ -211,30 +217,53 @@ int main(int argc, char** argv) {
                 }
                 captured_at_last_report = captured_now;
                 failures_at_last_report = failures_now;
+                // Both mean "no laser observation", which otherwise looks the same as
+                // a laser that is switched off. This does not cover a capture rate only
+                // slightly below target_fps (about 40-50 fps at 60): those gaps stay
+                // under the flush ceiling while the window drifts off 15 Hz.
+                const std::uint64_t flushes_now = laser_detector.flush_count();
+                const std::uint64_t ambiguous_now = laser_detector.ambiguous_detections();
+                if (flushes_now != flushes_at_last_report ||
+                    ambiguous_now != ambiguous_at_last_report) {
+                    LOG_WARN("laser detector: {} window flush(es), {} ambiguous window(s) "
+                             "in the last second",
+                             flushes_now - flushes_at_last_report,
+                             ambiguous_now - ambiguous_at_last_report);
+                }
+                flushes_at_last_report = flushes_now;
+                ambiguous_at_last_report = ambiguous_now;
                 last_quality_report = now;
             }
+            // The observation-build seam (plan U4/KTD-6): each cycle's Observations are
+            // assembled here and nowhere else. A REJECT frame contributes none but
+            // still goes through tracking, the predicate and the publisher: skipping
+            // them would leave the last safe_for_control=true standing on the wire for
+            // as long as the lens stays covered.
+            observations.clear();
             if (frame_quality == tracking::FrameQuality::REJECT) {
                 snapshot_builder.note_frame_rejected();
-                observations.clear();
-                tracker.update(observations, now_ns);  // R4: REJECT still ages tracks
-                continue;
-            }
-            snapshot_builder.mark_frame_admitted();  // INITIALISING -> RUNNING
-            snapshot_builder.note_frame_processed();
+            } else {
+                // Admitted frames only: a REJECT leaves a sequence gap, which flushes
+                // the correlation window on the next push.
+                laser_detector.push_frame(frame, *metadata);
+                snapshot_builder.mark_frame_admitted(laser_detector.grace_complete());
+                snapshot_builder.note_frame_processed();
 
-            // TRK-010 ball detection feeding the TRK-014/015 tracker. This is
-            // the observation-build seam (plan U4/KTD-6): detector outputs are
-            // normalised to Observation here and nowhere else.
-            const std::optional<tracking::BallObservation> ball =
-                ball_detector.detect(frame);
-            observations.clear();
-            if (ball.has_value()) {
-                tracking::Observation obs;
-                obs.type = tracking::ObjectType::Ball;
-                obs.centroid_px = ball->centroid_px;
-                obs.radius_px = ball->radius_px;
-                obs.capture_timestamp_ns = metadata->capture_timestamp_ns;
-                observations.push_back(obs);
+                const std::optional<tracking::BallObservation> ball =
+                    ball_detector.detect(frame);
+                if (ball.has_value()) {
+                    tracking::Observation obs;
+                    obs.type = tracking::ObjectType::Ball;
+                    obs.centroid_px = ball->centroid_px;
+                    obs.radius_px = ball->radius_px;
+                    obs.capture_timestamp_ns = metadata->capture_timestamp_ns;
+                    observations.push_back(obs);
+                }
+                const std::optional<tracking::LaserObservation> laser =
+                    laser_detector.detect();
+                if (laser.has_value()) {
+                    observations.push_back(tracking::to_observation(*laser));
+                }
             }
             const auto& tracks = tracker.update(observations, now_ns);
 

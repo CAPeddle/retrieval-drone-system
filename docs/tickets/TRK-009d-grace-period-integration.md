@@ -4,13 +4,12 @@ status: backlog
 subsystem: tracking-core
 tier: small
 created: 2026-05-31
-updated: 2026-05-31
+updated: 2026-12-24
 depends_on:
   - "TRK-009c"
 spec: null
 plan: null
-blockers:
-  - "TRK-009b and TRK-009c must complete"
+blockers: []
 ---
 
 ## Context
@@ -39,3 +38,9 @@ U6. Validate all TRK-009 parent acceptance criteria; update parent Log on comple
 ## Log
 
 - 2026-05-31: created. Status: backlog. Final child of TRK-009; integrates everything.
+- 2026-12-24: status unchanged (the board tooling cannot track lettered ids; same as 009a-c). Plan U6 and U7 implemented and verified on the dev host only, against synthetic laser footage. Outstanding: `tools/pi5-remote-test.sh`, the recorded-clip gates, and the 4 ms budget (U8), all of which need the Pi 5. Deviations and findings:
+  - **Step rejection is not absolute at the shipped `psd_purity_min` of 0.5.** The 1/3 worst-case step purity (KTD-2) is noise-free arithmetic. With temporal noise of sigma 3 grey levels, a 30-level luminance step produced a false laser observation in 73 of 150 synthetic runs (160x120 crop, area cap lifted), and at a floor of 0.41, which the loader accepts, the suite's own 78-level step gets through as well. No run out of 6000 (sigma 2-6, steps of 25-60 levels) confirmed a track, so `safe_for_control` stayed false. Threshold choice left to TRK-034.
+  - **Noise ceiling.** At `psd_power_min` 2500 a true dot is found up to about sigma 6 and lost to fail-closed ambiguity from about sigma 8. The real sensor's temporal noise is unmeasured.
+  - **A saturated ball hides the laser.** A dot on a surface already at 255 has no headroom to modulate, so that scene can never become safe.
+  - **Ambiguity and flush counts are logged at 1 Hz, not published in `system_health`** (plan R6): that is a wire-schema change, left to TRK-023.
+  - The live loop rarely confirms any track; see TRK-035.

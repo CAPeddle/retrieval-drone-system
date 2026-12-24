@@ -59,7 +59,6 @@ struct HarnessResult {
     std::uint64_t reason_counts[8] = {};
     std::int64_t first_safe_ns = -1;
     tracking::SafetyResult last_safety;
-    // Real-detector evidence; all zero when lasers are injected.
     std::uint64_t windows_evaluated = 0;
     std::uint64_t laser_observations = 0;
     std::uint64_t laser_track_frames = 0;

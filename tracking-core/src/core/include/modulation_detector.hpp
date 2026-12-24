@@ -52,10 +52,6 @@ public:
     // only after a full refill. No heap allocation in our code paths.
     void push_frame(const cv::Mat& frame, const FrameMetadata& metadata);
 
-    // Discards the window and resets the fill counter. push_frame calls this on
-    // every integrity violation, the wrap marker included; callers need not.
-    void flush();
-
     // The single laser observation for the current window, or nullopt when the
     // window is not yet grace-complete, no cluster survives, or more than one
     // cluster survives (fail-closed, KTD-6). OpenCV's morphology and
@@ -77,6 +73,10 @@ public:
     std::uint64_t flush_count() const { return flushes_; }
 
 private:
+    // Discards the window and resets the fill counter; push_frame calls this on
+    // every integrity violation, the wrap marker included.
+    void flush();
+
     std::optional<LaserObservation> correlate_and_extract();
 
     LaserConfig config_;

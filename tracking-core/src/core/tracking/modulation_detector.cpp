@@ -82,12 +82,12 @@ void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& m
     // marker: the capture thread keeps sequence numbers and timestamps continuous
     // across the loop restart, so neither other check can see it.
     if (have_last_) {
-        const bool contiguous =
+        const bool window_intact =
             !metadata.wrapped &&
             metadata.sequence_number == last_sequence_ + 1 &&
             metadata.capture_timestamp_ns >= last_timestamp_ns_ &&
             (metadata.capture_timestamp_ns - last_timestamp_ns_) <= gap_ceiling_ns_;
-        if (!contiguous) {
+        if (!window_intact) {
             flush();
         }
     }

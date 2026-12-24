@@ -157,8 +157,11 @@ session.** Rationale:
   far sooner, and a laser that is off has no beam to be unsafe about.
 
 **If tightening is chosen later, prefer the purity-floor route.** Raising
-`psd_purity_min` above 5/8 shortens the stale tail and is **laser-only, a pure
-config change, fully reversible, and touches no ADR-007 clause.** Reducing the age
+`psd_purity_min` above 2/3 shortens the stale tail and is **laser-only, a pure
+config change, fully reversible, and touches no ADR-007 clause.** (Corrected
+2026-12-24 from 5/8. That is the first stale window's modulation-bin power relative
+to a full window, not its purity, which is 2/3 for an ideal noise-free pulse; a
+floor between 5/8 and 2/3 would look tighter and change nothing.) Reducing the age
 clause is entangled: ADR-007's `AGE_MAX_MS` is a **single shared constant used by
 both clause 5 (laser) and clause 6 (ball)**, so lowering it also tightens the ball
 freshness gate; tightening the laser age *alone* would require splitting

@@ -2,7 +2,7 @@
 id: TRK-035
 status: backlog
 subsystem: tracking-core
-tier: small
+tier: design
 created: 2026-12-24
 updated: 2026-12-24
 spec: null
@@ -37,10 +37,11 @@ The fix changes which cycles count as a miss (v0.3 slice plan R3/R4) and makes
 
 ## Plan
 
-1. Decide the semantics. Suggested: an empty poll ages tracks by time but does not count
-   as a missed cycle for a Provisional track.
-2. Write the failing test, then make the change in `Tracker`/`Track`.
-3. Re-run the replay gates and the `--replay` measurement above.
+U1. Agree the semantics with the user. Suggested: an empty poll ages tracks by time but
+    does not count as a missed cycle for a Provisional track.
+U2. Write the failing test: empty polls between frames, track must still confirm.
+U3. Make the change in `Tracker`/`Track`.
+U4. Re-run the replay gates and the `--replay` measurement above.
 
 ## Log
 

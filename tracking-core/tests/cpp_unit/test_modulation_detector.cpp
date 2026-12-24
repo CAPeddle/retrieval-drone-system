@@ -188,8 +188,8 @@ TEST(ModulationDetector, RejectsStepAtEveryWindowOffset) {
     // The KTD-1 gate: a single luminance step, wherever it lands in the window,
     // must never be admitted. Sliding the window across the step at each start
     // offset places the transition at every in-window position. This holds for the
-    // fixture's 78-level step; a dim step close to the power floor does leak, and
-    // DimLuminanceStepNeverConfirmsALaserTrack covers what stops it.
+    // fixture's 78-level step; ambient changes close to the power floor do leak
+    // (LaserDetectorChain.DimLuminanceStep... and RepeatingDimFlash...).
     for (int offset = 8; offset <= 16; ++offset) {
         SCOPED_TRACE(offset);
         ExpectNothingAdmitted(modulation_fixture::static_step(4, offset, 24));

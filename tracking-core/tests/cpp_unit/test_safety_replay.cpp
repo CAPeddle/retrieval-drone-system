@@ -14,6 +14,7 @@
 // thresholds.
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
@@ -103,46 +104,12 @@ public:
         metadata.wrapped = wrapped;
         ++result_.frames;
 
+        observations_.clear();
         if (quality_.assess(frame) == tracking::FrameQuality::REJECT) {
             builder_.note_frame_rejected();
-            observations_.clear();
-            tracker_.update(observations_, t);
-            return;
-        }
-        if (laser_input_ == LaserInput::Detected) {
-            laser_detector_.push_frame(frame, metadata);
-            builder_.mark_frame_admitted(laser_detector_.grace_complete());
         } else {
-            builder_.mark_frame_admitted(/*grace_complete=*/true);
+            observe(frame, metadata, injected);
         }
-        builder_.note_frame_processed();
-        ++result_.admitted;
-
-        observations_.clear();
-        const std::optional<tracking::BallObservation> ball = detector_.detect(frame);
-        if (ball.has_value()) {
-            tracking::Observation obs;
-            obs.type = tracking::ObjectType::Ball;
-            obs.centroid_px = ball->centroid_px;
-            obs.radius_px = ball->radius_px;
-            obs.capture_timestamp_ns = t;
-            observations_.push_back(obs);
-        }
-        for (tracking::Observation obs : injected) {
-            obs.capture_timestamp_ns = t;  // synthetic clock, same as production path
-            observations_.push_back(obs);
-        }
-
-        if (laser_input_ == LaserInput::Detected) {
-            const std::optional<tracking::LaserObservation> laser = laser_detector_.detect();
-            result_.windows_evaluated += laser_detector_.grace_complete() ? 1 : 0;
-            result_.ambiguous_windows = laser_detector_.ambiguous_detections();
-            if (laser.has_value()) {
-                observations_.push_back(tracking::to_observation(*laser));
-                ++result_.laser_observations;
-            }
-        }
-
         const auto& tracks = tracker_.update(observations_, t);
         for (const tracking::Track& track : tracks) {
             if (track.type() == tracking::ObjectType::Laser) {
@@ -172,12 +139,52 @@ public:
     std::int64_t now_ns() const { return now_ns_; }
 
 private:
+    // Admitted-frame half of process(): fills observations_ at the same seam as main.
+    void observe(const cv::Mat& frame, const tracking::FrameMetadata& metadata,
+                 const std::vector<tracking::Observation>& injected) {
+        const std::int64_t t = metadata.capture_timestamp_ns;
+        if (laser_input_ == LaserInput::Detected) {
+            laser_detector_.push_frame(frame, metadata);
+            builder_.mark_frame_admitted(laser_detector_.grace_complete());
+        } else {
+            builder_.mark_frame_admitted(/*grace_complete=*/true);
+        }
+        builder_.note_frame_processed();
+        ++result_.admitted;
+
+        const std::optional<tracking::BallObservation> ball = detector_.detect(frame);
+        if (ball.has_value()) {
+            tracking::Observation obs;
+            obs.type = tracking::ObjectType::Ball;
+            obs.centroid_px = ball->centroid_px;
+            obs.radius_px = ball->radius_px;
+            obs.capture_timestamp_ns = t;
+            observations_.push_back(obs);
+        }
+        for (tracking::Observation obs : injected) {
+            obs.capture_timestamp_ns = t;  // synthetic clock, same as production path
+            observations_.push_back(obs);
+        }
+        if (laser_input_ == LaserInput::Detected) {
+            const std::optional<tracking::LaserObservation> laser = laser_detector_.detect();
+            result_.windows_evaluated += laser_detector_.grace_complete() ? 1 : 0;
+            result_.ambiguous_windows = laser_detector_.ambiguous_detections();
+            if (laser.has_value()) {
+                observations_.push_back(tracking::to_observation(*laser));
+                ++result_.laser_observations;
+            }
+        }
+    }
+
     static tracking::CalibrationArtifacts load_fixture_artifacts() {
         const std::string dir = ::testing::TempDir();
+        // ctest runs every test in its own process, so parallel runs must not share
+        // (and delete) one another's files.
+        const std::string prefix = "trk020_fixture_" + std::to_string(::getpid());
         const std::string ipath =
-            fx::write_json(dir, "trk020_fixture_intrinsics.json", fx::intrinsics_json());
+            fx::write_json(dir, prefix + "_intrinsics.json", fx::intrinsics_json());
         const std::string epath =
-            fx::write_json(dir, "trk020_fixture_extrinsics.json", fx::extrinsics_json());
+            fx::write_json(dir, prefix + "_extrinsics.json", fx::extrinsics_json());
         tracking::CalibrationArtifacts artifacts = tracking::load_calibration_artifacts(
             ipath, epath, fx::coordinate_config());
         std::remove(ipath.c_str());
@@ -369,6 +376,9 @@ TEST(LaserDetectorChain, ModulatedDotOnBallFlipsTrueAfterGraceAndDwell) {
     EXPECT_EQ(result.reason_counts[0], 7U);  // kTrackerNotRunning bit
     EXPECT_EQ(result.laser_observations, 33U);
     EXPECT_GT(result.laser_confirmed_frames, 0U);
+    EXPECT_EQ(result.laser_track_frames - result.laser_confirmed_frames,
+              static_cast<std::uint64_t>(config.track.confirm_threshold - 1))
+        << "the track must be Provisional until its confirming observation";
     EXPECT_TRUE(result.last_safety.safe) << "reasons=" << result.last_safety.unsafe_reasons;
     EXPECT_NEAR(result.last_safety.laser_ball_distance_m, 0.01, 0.01);
     // The dwell starts at RUNNING entry, so it cannot be served before both elapse.
@@ -388,11 +398,28 @@ TEST(LaserDetectorChain, RejectedFrameRestartsGrace) {
     }
     ASSERT_EQ(harness.result().admitted, 14U);
     EXPECT_EQ(harness.result().windows_evaluated, 0U);
-    EXPECT_EQ(harness.result().reason_counts[0], 14U);  // never RUNNING so far
+    EXPECT_EQ(harness.result().reason_counts[0], 15U);  // never RUNNING so far
 
     harness.process(scene.frame(15, contents));
     EXPECT_EQ(harness.result().windows_evaluated, 1U);
     EXPECT_FALSE(harness.result().last_safety.unsafe_reasons & tracking::kTrackerNotRunning);
+}
+
+TEST(LaserDetectorChain, RejectedFrameFlipsFalseAtOnce) {
+    // A hand over the lens: every following frame is REJECTed. The predicate has to
+    // be evaluated on those frames too, or the last "safe" stands indefinitely.
+    SafetyHarness harness(shipped_config(), mod::kFramePeriodNs, LaserInput::Detected);
+    LaserScene scene(8);
+    LaserScene::Contents contents;
+    contents.laser = true;
+    for (int i = 0; i < 40; ++i) {
+        harness.process(scene.frame(i, contents));
+    }
+    ASSERT_TRUE(harness.result().last_safety.safe);
+    harness.process(cv::Mat(mod::kRows, mod::kCols, CV_8UC3, cv::Scalar::all(0)));
+    ASSERT_EQ(harness.result().admitted, 40U);
+    EXPECT_FALSE(harness.result().last_safety.safe);
+    EXPECT_TRUE(harness.result().last_safety.unsafe_reasons & tracking::kLaserNotConfirmed);
 }
 
 TEST(LaserDetectorChain, DepartedLaserFlipsFalseWithinDerivedBound) {
@@ -448,6 +475,8 @@ TEST(LaserDetectorChain, WindowNeverSpansAReplayWrap) {
     for (int i = 0; i < 7; ++i) {
         harness.process(clip[static_cast<std::size_t>(i)], {}, /*wrapped=*/i == 0);
         EXPECT_EQ(harness.result().laser_observations, first_pass) << "frame " << i;
+        EXPECT_FALSE(harness.result().last_safety.unsafe_reasons & tracking::kTrackerNotRunning)
+            << "RUNNING must stay latched through a flush";
     }
     harness.process(clip[7]);
     EXPECT_EQ(harness.result().laser_observations, first_pass + 1);
@@ -474,28 +503,56 @@ TEST(LaserDetectorChain, LaserFreeMotionProducesNoLaser) {
     }
 }
 
-TEST(LaserDetectorChain, DimLuminanceStepNeverConfirmsALaserTrack) {
-    // Known leak at the shipped thresholds: for a step just above the power floor,
-    // temporal noise lifts scattered pixels over the purity floor and a window or two
-    // emits a false laser observation. What holds is one layer up: only the windows
-    // with two samples on one side of the step come close, so the leak is too short to
-    // confirm a track. If this fails, a light switch can satisfy ADR-007 clause 3.
-    std::uint64_t false_observations = 0;
-    for (const double step : {25.0, 30.0, 35.0, 40.0}) {
-        SCOPED_TRACE(step);
-        SafetyHarness harness(shipped_config(), mod::kFramePeriodNs, LaserInput::Detected);
-        LaserScene scene(6);
-        for (int i = 0; i < 24; ++i) {
-            LaserScene::Contents contents;
-            contents.ambient_offset = i < 12 ? 0.0 : step;
-            harness.process(scene.frame(i, contents));
-        }
-        EXPECT_GT(harness.result().windows_evaluated, 0U);
-        EXPECT_EQ(harness.result().laser_confirmed_frames, 0U);
-        EXPECT_EQ(harness.result().safe_true_frames, 0U);
-        false_observations += harness.result().laser_observations;
+// Laser-free ambient changes that leak through the detector at the shipped
+// thresholds. A step or pulse with two samples on one side scores purity 1/3
+// without noise; close to the power floor, temporal noise lifts scattered pixels
+// over the 0.5 floor and the window emits a false laser observation. Both tests
+// require the leak to occur, so they cannot pass by no longer provoking it.
+HarnessResult run_ambient_change(unsigned seed, int frames, double (*offset)(int)) {
+    SafetyHarness harness(shipped_config(), mod::kFramePeriodNs, LaserInput::Detected);
+    LaserScene scene(seed);
+    for (int i = 0; i < frames; ++i) {
+        LaserScene::Contents contents;
+        contents.ambient_offset = offset(i);
+        harness.process(scene.frame(i, contents));
     }
-    RecordProperty("false_observations", static_cast<int>(false_observations));
+    return harness.result();
+}
+constexpr const char* kLeakGone =
+    "no false observation occurred: either the detector improved (tighten this test to "
+    "zero observations) or the scene no longer provokes the leak";
+
+TEST(LaserDetectorChain, DimLuminanceStepNeverConfirmsALaserTrack) {
+    // A single step comes close only in the windows holding two samples on one side
+    // of it, four frames apart, so it cannot confirm a track.
+    std::uint64_t false_observations = 0;
+    for (unsigned seed = 0; seed < 8; ++seed) {
+        SCOPED_TRACE(seed);
+        const HarnessResult result =
+            run_ambient_change(seed, 24, [](int i) { return i < 12 ? 0.0 : 36.0; });
+        EXPECT_EQ(result.laser_confirmed_frames, 0U);
+        EXPECT_EQ(result.safe_true_frames, 0U);
+        false_observations += result.laser_observations;
+    }
+    EXPECT_GT(false_observations, 0U) << kLeakGone;
+}
+
+TEST(LaserDetectorChain, RepeatingDimFlashNeverBecomesSafe) {
+    // A two-frame flash sits whole inside seven windows running, so unlike a step it
+    // CAN confirm a false laser track. Clause 3 is no defence here; what holds is the
+    // rest of the predicate (settled, aligned with the ball, for the whole dwell).
+    std::uint64_t false_observations = 0;
+    std::uint64_t confirmed_frames = 0;
+    for (unsigned seed = 0; seed < 4; ++seed) {
+        SCOPED_TRACE(seed);
+        const HarnessResult result =
+            run_ambient_change(seed, 64, [](int i) { return i % 8 < 2 ? 36.0 : 0.0; });
+        EXPECT_EQ(result.safe_true_frames, 0U);
+        false_observations += result.laser_observations;
+        confirmed_frames += result.laser_confirmed_frames;
+    }
+    EXPECT_GT(false_observations, 0U) << kLeakGone;
+    RecordProperty("false_confirmed_frames", static_cast<int>(confirmed_frames));
 }
 
 TEST(LaserDetectorChain, SaturatedBallHidesTheLaser) {
@@ -628,6 +685,12 @@ TEST_P(LaserDetectorReplayGate, NoLaserInRecordedFootage) {
         << "frames=" << result.frames << " admitted=" << result.admitted
         << " windows=" << result.windows_evaluated << " ambiguous=" << result.ambiguous_windows;
     EXPECT_EQ(result.laser_track_frames, 0U);
+    // Ambiguity means pixels were admitted. If every window is ambiguous the detector
+    // is blind, and a clip that did contain a laser would pass this gate as well.
+    EXPECT_EQ(result.ambiguous_windows, 0U) << "windows=" << result.windows_evaluated;
+    std::printf("%s: %llu of %llu frames filled a window\n", GetParam(),
+                static_cast<unsigned long long>(result.windows_evaluated),
+                static_cast<unsigned long long>(result.frames));
     if (result.windows_evaluated == 0) {
         // Expected for the badly exposed clips, which the quality gate rejects.
         ASSERT_NE(std::string(GetParam()).rfind("normal", 0), 0U)

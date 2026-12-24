@@ -121,3 +121,4 @@ Workflow defined in [README.md → Workflow](README.md#workflow). Risk register 
 - [ ] META-008 — Install procedure documentation → [story](docs/tickets/META-008-install-procedure.md)
 - [ ] META-009 — Operator startup script → [story](docs/tickets/META-009-operator-startup-script.md)
 - [ ] TRK-035 — Idle main-loop polls retire tracks before they confirm → [story](docs/tickets/TRK-035-idle-main-loop-polls-retire-tracks-before-they-confirm.md)
+- [ ] TRK-036 — Camera stall leaves the last safe_for_control on the wire → [story](docs/tickets/TRK-036-camera-stall-leaves-the-last-safeforcontrol-on-the-wire.md)

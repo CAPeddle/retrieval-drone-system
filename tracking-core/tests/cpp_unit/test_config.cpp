@@ -598,6 +598,22 @@ TEST_F(ConfigTest, RejectsPurityFloorAtOrBelowStepPurity) {
     EXPECT_NO_THROW(tracking::Config::load(write_temp(YamlWithCameraLaser(kCamera60, buf))));
 }
 
+TEST_F(ConfigTest, RejectsPurityFloorNothingCanExceed) {
+    // A pure tone scores exactly 1.0 and the gate is strict, so 1.0 would load a
+    // detector that can never fire.
+    const auto laser_with_purity = [](const char* purity) {
+        return std::string("laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, "
+                           "psd_power_min: 2500.0, psd_purity_min: ") +
+               purity +
+               ", min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}";
+    };
+    EXPECT_THROW(tracking::Config::load(
+                     write_temp(YamlWithCameraLaser(kCamera60, laser_with_purity("1.0")))),
+                 tracking::ConfigError);
+    EXPECT_NO_THROW(tracking::Config::load(
+        write_temp(YamlWithCameraLaser(kCamera60, laser_with_purity("0.99")))));
+}
+
 TEST_F(ConfigTest, RejectsGracePeriodBelowTwoCycles) {
     const std::string laser =
         "laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, "

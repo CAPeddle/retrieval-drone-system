@@ -64,14 +64,20 @@ protected:
     SnapshotBuilder builder_{mapper_, fx::coordinate_config()};
 };
 
-TEST_F(SnapshotBuilderTest, RunningTransitionFiresOnceOnAdmittedFrame) {
+TEST_F(SnapshotBuilderTest, RunningNeedsGraceCompleteThenLatches) {
     std::vector<Track> tracks;
     TrackingSnapshot before = builder_.build(tracks, 0, 0);
     EXPECT_EQ(before.health.tracker_state, TrackerState::Initialising);
 
-    builder_.mark_frame_admitted();
-    TrackingSnapshot after = builder_.build(tracks, 1, 1);
-    EXPECT_EQ(after.health.tracker_state, TrackerState::Running);
+    builder_.mark_frame_admitted(/*grace_complete=*/false);
+    EXPECT_EQ(builder_.build(tracks, 1, 1).health.tracker_state, TrackerState::Initialising);
+
+    builder_.mark_frame_admitted(/*grace_complete=*/true);
+    EXPECT_EQ(builder_.build(tracks, 2, 2).health.tracker_state, TrackerState::Running);
+
+    // A mid-run window flush drops grace again; RUNNING must not revert.
+    builder_.mark_frame_admitted(/*grace_complete=*/false);
+    EXPECT_EQ(builder_.build(tracks, 3, 3).health.tracker_state, TrackerState::Running);
 }
 
 TEST_F(SnapshotBuilderTest, BallSlotCarriesZCompensatedFloorPosition) {

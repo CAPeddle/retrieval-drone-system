@@ -11,6 +11,7 @@
 
 #include "config.hpp"
 #include "frame_metadata.hpp"
+#include "track.hpp"
 
 #include <opencv2/core.hpp>
 
@@ -33,6 +34,10 @@ struct LaserObservation {
     std::int64_t capture_timestamp_ns = 0;  // newest window frame's capture timestamp (R7)
 };
 
+// The observation-seam mapping (plan R7): a Laser observation with the radius of a
+// circle of the cluster's area, stamped with the newest window frame's capture time.
+Observation to_observation(const LaserObservation& laser);
+
 class ModulationDetector {
 public:
     // Pre-allocates all working buffers for rows x cols input; startup-only. The
@@ -41,14 +46,14 @@ public:
     ModulationDetector(const LaserConfig& config, int target_fps, int rows, int cols);
 
     // Adds a quality-admitted frame (grayscale or BGR) to the rolling window.
-    // Enforces sequence-number contiguity and a 1.5x-nominal-period capture-gap
-    // ceiling (KTD-3); any violation flushes the window, so detection resumes
+    // Enforces sequence-number contiguity, a 1.5x-nominal-period capture-gap
+    // ceiling (KTD-3) and the replay-wrap marker (R4). Any violation flushes the
+    // window and this frame becomes the first of the new one, so detection resumes
     // only after a full refill. No heap allocation in our code paths.
     void push_frame(const cv::Mat& frame, const FrameMetadata& metadata);
 
-    // Discards the window and resets the fill counter. Called by the main loop
-    // when a frame carries the replay-wrap marker (R4/U5), and internally on a
-    // contiguity/gap violation.
+    // Discards the window and resets the fill counter. push_frame calls this on
+    // every integrity violation, the wrap marker included; callers need not.
     void flush();
 
     // The single laser observation for the current window, or nullopt when the
@@ -65,7 +70,8 @@ public:
 
     int window_length() const { return window_; }
     int detection_start() const { return detection_start_; }
-    // Frames dropped as >1-cluster ambiguity (surfaced in system_health, KTD-6).
+    // Windows dropped as >1-cluster ambiguity (KTD-6). The main loop logs it at
+    // 1 Hz; it is not on the wire in system_health yet (schema change, TRK-023).
     std::uint64_t ambiguous_detections() const { return ambiguous_; }
     // Window flushes from contiguity/gap/wrap violations (diagnostics).
     std::uint64_t flush_count() const { return flushes_; }

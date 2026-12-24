@@ -112,6 +112,44 @@ TEST(ModulationDetector, DetectsTrueModulatedDot) {
     ASSERT_TRUE(r[15].has_value());
     EXPECT_NEAR(r[15]->centroid_px.x, spec.cx, 1.0);
     EXPECT_NEAR(r[15]->centroid_px.y, spec.cy, 1.0);
+    // A clean on-bin tone scores purity 1 and carries 8 a^2 at the dot centre.
+    EXPECT_NEAR(r[15]->purity, 1.0, 0.05);
+    EXPECT_NEAR(r[15]->psd_power / (8.0 * spec.amplitude * spec.amplitude), 1.0, 0.25);
+}
+
+TEST(ModulationDetector, ColourFramesDetectTheSameAsGray) {
+    // The camera path delivers BGR; every other test here feeds single-channel.
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    auto frames = modulation_fixture::modulated_dot(1, spec, 8);
+    ModulationDetector gray = MakeDetector();
+    const auto expected = RunDetector(gray, frames).back();
+    for (Frame& f : frames) {
+        cv::cvtColor(f.image, f.image, cv::COLOR_GRAY2BGR);
+    }
+    ModulationDetector colour = MakeDetector();
+    const auto actual = RunDetector(colour, frames).back();
+
+    ASSERT_TRUE(expected.has_value());
+    ASSERT_TRUE(actual.has_value());
+    EXPECT_EQ(actual->centroid_px, expected->centroid_px);
+    EXPECT_DOUBLE_EQ(actual->psd_power, expected->psd_power);
+}
+
+TEST(ModulationDetector, FindsDimDotBesideBrighterStaticBlob) {
+    // ADR-005: the brightest pixel is not the laser. A brightness prefilter would
+    // lock onto the saturated blob and miss the dot.
+    DotSpec dim;
+    dim.cx = 200.0;
+    dim.cy = 240.0;
+    dim.amplitude = AmplitudeAtPowerFloorTimes(2.9);
+    ModulationDetector d = MakeDetector();
+    const auto r = RunDetector(d, modulation_fixture::bright_clutter_scene(19, dim, 16));
+    ASSERT_TRUE(r[15].has_value());
+    EXPECT_NEAR(r[15]->centroid_px.x, dim.cx, 1.0);
+    EXPECT_NEAR(r[15]->centroid_px.y, dim.cy, 1.0);
 }
 
 TEST(ModulationDetector, NoOutputBeforeGraceComplete) {
@@ -149,7 +187,9 @@ TEST(ModulationDetector, RejectsThirtyHzAlternation) {
 TEST(ModulationDetector, RejectsStepAtEveryWindowOffset) {
     // The KTD-1 gate: a single luminance step, wherever it lands in the window,
     // must never be admitted. Sliding the window across the step at each start
-    // offset places the transition at every in-window position.
+    // offset places the transition at every in-window position. This holds for the
+    // fixture's 78-level step; a dim step close to the power floor does leak, and
+    // DimLuminanceStepNeverConfirmsALaserTrack covers what stops it.
     for (int offset = 8; offset <= 16; ++offset) {
         SCOPED_TRACE(offset);
         ExpectNothingAdmitted(modulation_fixture::static_step(4, offset, 24));
@@ -228,6 +268,26 @@ TEST(ModulationDetector, SequenceGapFlushesAndRefills) {
     EXPECT_TRUE(r[15].has_value());
 }
 
+TEST(ModulationDetector, SequenceGapAloneFlushes) {
+    // A dropped frame whose timestamps still look nominal. inject_sequence_gap also
+    // moves the clock, so there the gap ceiling would hide a missing sequence check.
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    auto frames = modulation_fixture::modulated_dot(10, spec, 16);
+    for (std::size_t i = 8; i < frames.size(); ++i) {
+        ++frames[i].meta.sequence_number;
+    }
+    ModulationDetector d = MakeDetector();
+    const auto r = RunDetector(d, frames);
+    EXPECT_EQ(d.flush_count(), 1u);
+    for (int i = 8; i <= 14; ++i) {
+        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " fired during refill";
+    }
+    EXPECT_TRUE(r[15].has_value());
+}
+
 TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     DotSpec spec;
     spec.cx = 200.0;
@@ -246,32 +306,24 @@ TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     EXPECT_TRUE(r[15].has_value());
 }
 
-TEST(ModulationDetector, ExplicitFlushEmitsNothingUntilFullRefill) {
-    // This is the wrap path (U5): the main loop calls flush() when a frame
-    // carries FrameMetadata.wrapped, and detection resumes only after a full
-    // refill of contiguous admitted frames.
+TEST(ModulationDetector, WrapMarkerStartsANewWindow) {
+    // A replay loop restart as the capture thread stamps it: sequence numbers and
+    // timestamps run straight on, so the marker is the only evidence of the seam.
     DotSpec spec;
     spec.cx = 200.0;
     spec.cy = 240.0;
     spec.amplitude = 80.0;
-    const auto frames = modulation_fixture::modulated_dot(12, spec, 24);
+    auto frames = modulation_fixture::modulated_dot(12, spec, 24);
+    frames[12].meta.wrapped = true;
 
     ModulationDetector d = MakeDetector();
-    std::vector<std::optional<LaserObservation>> r;
-    for (int i = 0; i < 24; ++i) {
-        // The U6 seam order: push, then flush if the frame carries the wrap
-        // marker, then detect. Frame 12 is the "wrapped" frame here.
-        d.push_frame(frames[i].image, frames[i].meta);
-        if (i == 12) {
-            d.flush();
-        }
-        r.push_back(d.detect());
-    }
+    const auto r = RunDetector(d, frames);
+    EXPECT_EQ(d.flush_count(), 1u);
     EXPECT_TRUE(r[11].has_value());  // detecting normally before the wrap
-    for (int i = 12; i <= 19; ++i) {
-        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " fired during post-flush refill";
+    for (int i = 12; i <= 18; ++i) {
+        EXPECT_FALSE(r[i].has_value()) << "frame " << i << " used a window spanning the wrap";
     }
-    EXPECT_TRUE(r[20].has_value());  // 8 contiguous frames after flush -> resumes
+    EXPECT_TRUE(r[19].has_value());  // the wrapped frame is frame 1 of the new window
 }
 
 TEST(ModulationDetector, SweepAwayTailCeasesWithinFourFrames) {

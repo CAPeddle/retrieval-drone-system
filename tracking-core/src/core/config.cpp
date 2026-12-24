@@ -262,11 +262,16 @@ Config Config::load(const std::string& path) {
     require_gt(cfg.laser.psd_power_min, 0.0, "laser.psd_power_min");
     // Structural floor (KTD-2): the worst-case luminance step scores purity 1/3
     // under the two-sided convention, so a threshold at or below 0.4 would reopen
-    // step admission. Upper-bounded at 1.0 (a pure on-frequency signal scores 1.0;
-    // a higher floor could never fire).
+    // step admission. The 1/3 is noise-free: sensor noise lifts individual pixels
+    // above it, so clearing this bound does not by itself guarantee step rejection.
+    // 1.0 is excluded as well: a pure on-frequency signal scores exactly 1.0 and the
+    // detector compares with >, so a floor there would leave it silently blind.
     require_in(cfg.laser.psd_purity_min, 0.0, 1.0, "laser.psd_purity_min");
     if (cfg.laser.psd_purity_min <= 0.4) {
         throw ConfigError("field must be > 0.4 (KTD-2 step-rejection floor): laser.psd_purity_min");
+    }
+    if (cfg.laser.psd_purity_min >= 1.0) {
+        throw ConfigError("field must be < 1.0 (nothing can exceed it): laser.psd_purity_min");
     }
     if (cfg.laser.min_cluster_size_px < 1) {
         throw ConfigError("field must be >= 1: laser.min_cluster_size_px");

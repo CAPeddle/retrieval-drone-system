@@ -16,6 +16,15 @@ constexpr double kAcFloor = 1e-3;
 
 }  // namespace
 
+Observation to_observation(const LaserObservation& laser) {
+    Observation obs;
+    obs.type = ObjectType::Laser;
+    obs.centroid_px = laser.centroid_px;
+    obs.radius_px = std::sqrt(laser.cluster_area_px / CV_PI);
+    obs.capture_timestamp_ns = laser.capture_timestamp_ns;
+    return obs;
+}
+
 ModulationDetector::ModulationDetector(const LaserConfig& config, int target_fps,
                                        int rows, int cols)
     : config_(config) {
@@ -69,9 +78,12 @@ void ModulationDetector::flush() {
 void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& metadata) {
     // Window integrity (KTD-3): the window is only valid over contiguous admitted
     // frames with no oversized inter-frame capture gap. A break flushes so a
-    // window can never span a discontinuity.
+    // window can never span a discontinuity. A replay wrap has to be checked by its
+    // marker: the capture thread keeps sequence numbers and timestamps continuous
+    // across the loop restart, so neither other check can see it.
     if (have_last_) {
         const bool contiguous =
+            !metadata.wrapped &&
             metadata.sequence_number == last_sequence_ + 1 &&
             metadata.capture_timestamp_ns >= last_timestamp_ns_ &&
             (metadata.capture_timestamp_ns - last_timestamp_ns_) <= gap_ceiling_ns_;

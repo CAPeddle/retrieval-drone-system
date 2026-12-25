@@ -146,7 +146,9 @@ TEST(ModulationEquivalence, SyntheticScenes) {
 
 // The loader accepts any whole window of 8 or more. Most of those taps are not whole
 // numbers and the reference may use fused multiply-adds, so the last float digits can
-// differ. A relative 1e-5 is 0.025 on the power floor of 2500: far below one grey level.
+// differ. This dot agrees to a relative 1e-5; dim signals on bright backgrounds lose more
+// in either implementation (the AC power is a small difference of large sums), so a
+// pixel sitting on a gate can fall the other way. Only the window of 8 is exact.
 TEST(ModulationEquivalence, OtherWindowLengths) {
     for (const double freq_hz : {12.0, 10.0, 7.5, 5.0}) {  // windows of 10, 12, 16, 24
         SCOPED_TRACE(freq_hz);
@@ -212,6 +214,9 @@ TEST(ModulationEquivalence, SinglePixelGates) {
           std::vector<int>{126, 100, 100, 100, 125, 100, 100, 100},
           std::vector<int>{115, 80, 100, 100, 115, 80, 100, 100},
           std::vector<int>{0, 0, 0, 0, 0, 0, 0, 0},
+          // Re is exactly zero, so which frames count as ON (and so the brightness)
+          // hangs on the 6e-17 taps.
+          std::vector<int>{170, 76, 137, 166, 100, 23, 133, 136},
           std::vector<int>{255, 255, 0, 0, 255, 255, 0, 0}}) {
         for (const int value : window) {
             ASSERT_NO_FATAL_FAILURE(push(value));
@@ -229,6 +234,30 @@ TEST(ModulationEquivalence, SinglePixelGates) {
     }
     EXPECT_GT(pair.detections, evaluated / 10);
     EXPECT_LT(pair.detections, evaluated * 9 / 10);
+}
+
+// Two lone pixels on the left border. cv::boundingRect (OpenCV 4.6) loses the second one
+// at widths that are not a multiple of 4, which would turn this ambiguous window into a
+// detection: the unsafe direction.
+TEST(ModulationEquivalence, BorderPixelsAtOddWidths) {
+    for (const int width : {5, 6, 7, 641, 642, 643}) {
+        for (const int first : {0, width - 3}) {
+            SCOPED_TRACE(width);
+            SCOPED_TRACE(first);
+            Pair pair(AnyArea(), Shipped().camera.target_fps, {width, 10});
+            for (int i = 0; i < 8; ++i) {
+                cv::Mat frame(10, width, CV_8UC1, cv::Scalar(100));
+                if (mod::square_on(15.0, 0.0, i)) {
+                    frame.at<std::uint8_t>(9, first) = 160;
+                    frame.at<std::uint8_t>(9, first + 2) = 160;
+                }
+                ASSERT_NO_FATAL_FAILURE(
+                    pair.push(frame, mod::detail::make_meta(static_cast<std::uint64_t>(i),
+                                                            i * mod::kFramePeriodNs)));
+            }
+            EXPECT_EQ(pair.ambiguous(), 1U);
+        }
+    }
 }
 
 // Small random images, so the closing and the labelling see every kind of ragged
@@ -322,6 +351,7 @@ TEST(ModulationEquivalence, RecordedClips) {
     }
     RecordProperty("admitted_windows", std::to_string(admitted_windows));
     EXPECT_GT(clips, 0) << "no readable clip in " << dir;
+    EXPECT_GT(admitted_windows, 0U) << "the clips only showed agreement on silence";
 }
 
 }  // namespace

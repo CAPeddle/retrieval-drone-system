@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace tracking {
 
@@ -38,6 +39,34 @@ void add_sums(const std::uint8_t* samples, int* sum, int* sumsq, int cols) {
 inline float ac_power(int sum, int sumsq, float inv_window) {
     const float s = static_cast<float>(sum);
     return std::max(static_cast<float>(sumsq) - s * s * inv_window, kAcFloor);
+}
+
+// Smallest box holding every set pixel of a 0/255 mask, empty if there is none. Not
+// cv::boundingRect: OpenCV 4.6 loses set pixels in the first columns of a mask whose
+// width is not a multiple of 4, and a lost cluster could hide an ambiguity (KTD-6).
+cv::Rect admitted_bounds(const cv::Mat& mask) {
+    int left = mask.cols;
+    int right = -1;
+    int top = -1;
+    int bottom = -1;
+    for (int y = 0; y < mask.rows; ++y) {
+        const std::uint8_t* row = mask.ptr<std::uint8_t>(y);
+        const void* first = std::memchr(row, 255, static_cast<std::size_t>(mask.cols));
+        if (first == nullptr) {
+            continue;
+        }
+        const int first_x = static_cast<int>(static_cast<const std::uint8_t*>(first) - row);
+        left = std::min(left, first_x);
+        right = std::max(right, first_x);
+        for (int x = mask.cols - 1; x > right; --x) {
+            if (row[x] != 0) {
+                right = x;
+            }
+        }
+        top = top < 0 ? y : top;
+        bottom = y;
+    }
+    return right < 0 ? cv::Rect() : cv::Rect(left, top, right - left + 1, bottom - top + 1);
 }
 
 }  // namespace
@@ -104,7 +133,8 @@ void ModulationDetector::flush() {
 
 void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& metadata) {
     // correlate() walks raw rows of the window, so a frame of another shape must not
-    // get into it.
+    // get into it. That is a programming error rather than a runtime condition, hence
+    // the throw on the hot path; OpenCV threw for it in detect() before.
     CV_Assert(frame.size() == mask_.size() &&
               (frame.type() == CV_8UC1 || frame.type() == CV_8UC3));
 
@@ -189,7 +219,7 @@ std::optional<LaserObservation> ModulationDetector::extract() {
     // Closing and labelling only need the admitted pixels' bounding box. A closing
     // never grows past that box; the margin of 2 gives the 3x3 dilation and erosion
     // the empty surroundings they would have seen in the full frame.
-    const cv::Rect admitted = cv::boundingRect(mask_);
+    const cv::Rect admitted = admitted_bounds(mask_);
     if (admitted.empty()) {
         return std::nullopt;
     }
@@ -264,7 +294,9 @@ std::optional<LaserObservation> ModulationDetector::extract() {
             cv::Point2f(static_cast<float>(roi.x + centroids_.at<double>(survivor, 0)),
                         static_cast<float>(roi.y + centroids_.at<double>(survivor, 1)));
     }
-    // correlate() keeps only the power, so redo the peak pixel's other sums.
+    // correlate() keeps only the power, so redo the peak pixel's other sums. All taps
+    // are added here, the near-zero ones too: they settle the phase of a signal in exact
+    // quadrature, and with it which frames count as ON below.
     float re = 0.0F;
     float im = 0.0F;
     int sum = 0;

@@ -61,11 +61,12 @@ std::vector<Scene> make_scenes() {
     mod::DotSpec none;
     none.amplitude = 0.0;
     // The clustering's bounding box saves nothing here: room light flickering on the modulation bin, so
-    // admitted pixels form ragged clusters all over the frame.
+    // admitted pixels form ragged clusters all over the frame. Of the flicker strengths
+    // tried (6 to 18 levels at this noise), 12 was the slowest.
     std::vector<mod::Frame> flood = mod::modulated_dot(4, none, kPool, 100.0, 9.0);
     for (int i = 0; i < kPool; ++i) {
         if (mod::square_on(none.freq_hz, 0.0, i)) {
-            flood[static_cast<std::size_t>(i)].image += cv::Scalar(18);
+            flood[static_cast<std::size_t>(i)].image += cv::Scalar(12);
         }
     }
     return {make_scene("laser", mod::modulated_dot(1, dot, kPool, 100.0, 3.0)),

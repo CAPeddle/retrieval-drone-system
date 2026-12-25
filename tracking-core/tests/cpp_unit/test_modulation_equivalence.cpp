@@ -1,11 +1,12 @@
 // TRK-009d / U8: the sped-up laser detector must report exactly what the frozen
-// reference reports. "Exactly" is literal at the shipped window of 8 samples: 8-bit
-// input makes every sum an integer below 2^24 (or an eighth of one), which float
-// holds without rounding, so evaluation order cannot matter and there is no tolerance.
-// Other windows have irrational taps, which do round; see OtherWindowLengths.
+// reference reports, without a tolerance at the shipped window of 8 samples: 8-bit
+// input keeps every sum an integer below 2^24 (or an eighth of one), which float holds
+// without rounding, so evaluation order cannot matter. (The reference also adds taps of
+// about 6e-17; they can only leave about 1e-13 where a sum is exactly zero.) At other
+// windows the taps round; see OtherWindowLengths.
 //
-// Agreement on "no detection" proves little, so each scene also runs with loosened
-// gates and area caps, and the tests require that detections really occurred.
+// Agreement on "no detection" proves little, so the synthetic tests require that
+// detections or ambiguous windows really occurred.
 
 #include "config.hpp"
 #include "modulation_detector.hpp"
@@ -143,10 +144,9 @@ TEST(ModulationEquivalence, SyntheticScenes) {
     }
 }
 
-// The loader accepts any whole window of 8 or more. Those taps are irrational and the
-// reference may use fused multiply-adds, so the last float digits can differ. A few
-// hundred float operations at 6e-8 each stay well inside 1e-5, which is about 1/40 of a
-// grey level squared on the power floor.
+// The loader accepts any whole window of 8 or more. Most of those taps are not whole
+// numbers and the reference may use fused multiply-adds, so the last float digits can
+// differ. A relative 1e-5 is 0.025 on the power floor of 2500: far below one grey level.
 TEST(ModulationEquivalence, OtherWindowLengths) {
     for (const double freq_hz : {12.0, 10.0, 7.5, 5.0}) {  // windows of 10, 12, 16, 24
         SCOPED_TRACE(freq_hz);
@@ -290,6 +290,7 @@ TEST(ModulationEquivalence, RecordedClips) {
         GTEST_SKIP() << "TRACKING_REPLAY_DIR unset — recordings live on the Pi 5";
     }
     int clips = 0;
+    std::uint64_t admitted_windows = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir)) {
         if (entry.path().extension() != ".avi") {
             continue;
@@ -302,7 +303,12 @@ TEST(ModulationEquivalence, RecordedClips) {
         }
         ++clips;
         Pair shipped(Shipped().laser, Shipped().camera.target_fps, frame.size());
-        Pair any_area(AnyArea(), Shipped().camera.target_fps, frame.size());
+        // No clip holds a laser, so the shipped gates only show agreement on silence.
+        // With the gates almost open, sensor noise supplies the admitted pixels.
+        LaserConfig open_gates = AnyArea();
+        open_gates.psd_power_min = 50.0;
+        open_gates.psd_purity_min = 0.41;
+        Pair any_area(open_gates, Shipped().camera.target_fps, frame.size());
         std::uint64_t i = 0;
         do {
             const tracking::FrameMetadata meta =
@@ -311,7 +317,10 @@ TEST(ModulationEquivalence, RecordedClips) {
             ASSERT_NO_FATAL_FAILURE(any_area.push(frame, meta));
             ++i;
         } while (capture.read(frame));
+        admitted_windows +=
+            any_area.ambiguous() + static_cast<std::uint64_t>(any_area.detections);
     }
+    RecordProperty("admitted_windows", std::to_string(admitted_windows));
     EXPECT_GT(clips, 0) << "no readable clip in " << dir;
 }
 

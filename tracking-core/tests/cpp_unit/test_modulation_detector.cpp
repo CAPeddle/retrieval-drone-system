@@ -306,6 +306,17 @@ TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     EXPECT_TRUE(r[15].has_value());
 }
 
+TEST(ModulationDetector, RefusesFramesOfAnotherShape) {
+    // The correlation reads raw rows, so a smaller frame would be read out of bounds.
+    ModulationDetector d = MakeDetector();
+    const tracking::FrameMetadata meta = modulation_fixture::detail::make_meta(1, 1);
+    for (const cv::Mat& frame :
+         {cv::Mat(kRows / 2, kCols, CV_8UC1), cv::Mat(kRows, kCols / 2, CV_8UC3),
+          cv::Mat(kRows, kCols, CV_16UC1), cv::Mat()}) {
+        EXPECT_THROW(d.push_frame(frame, meta), cv::Exception);
+    }
+}
+
 TEST(ModulationDetector, WrapMarkerStartsANewWindow) {
     // A replay loop restart as the capture thread stamps it: sequence numbers and
     // timestamps run straight on, so the marker is the only evidence of the seam.

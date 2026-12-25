@@ -18,8 +18,7 @@ constexpr float kAcFloor = 1e-3F;
 // about 6e-17, so comparing with 0.0 would skip almost none of them.
 constexpr float kZeroTap = 1e-6F;
 
-// The three loops below are the whole per-pixel cost of the detector. They are kept
-// free of branches and calls so that the compiler vectorises them (SSE2 and NEON).
+// Hot loops: kept free of branches and calls so that the compiler can vectorise them.
 
 void add_scaled(const std::uint8_t* samples, float coef, float* acc, int cols) {
     for (int x = 0; x < cols; ++x) {
@@ -271,11 +270,10 @@ std::optional<LaserObservation> ModulationDetector::extract() {
     int sum = 0;
     int sumsq = 0;
     for (int n = 0; n < window_; ++n) {
-        const int v = window_frame(n).at<std::uint8_t>(peak_y, peak_x);
-        re += coef_cos_[n] * static_cast<float>(v);
-        im += coef_negsin_[n] * static_cast<float>(v);
-        sum += v;
-        sumsq += v * v;
+        const std::uint8_t* sample = window_frame(n).ptr<std::uint8_t>(peak_y) + peak_x;
+        add_scaled(sample, coef_cos_[n], &re, 1);
+        add_scaled(sample, coef_negsin_[n], &im, 1);
+        add_sums(sample, &sum, &sumsq, 1);
     }
     const float ac = ac_power(sum, sumsq, 1.0F / static_cast<float>(window_));
     obs.psd_power = peak_power;

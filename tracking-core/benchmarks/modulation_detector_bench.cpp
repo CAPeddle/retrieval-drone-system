@@ -60,7 +60,7 @@ std::vector<Scene> make_scenes() {
     dot.amplitude = 80.0;
     mod::DotSpec none;
     none.amplitude = 0.0;
-    // Worst case for the clustering: room light flickering on the modulation bin, so
+    // The clustering's bounding box saves nothing here: room light flickering on the modulation bin, so
     // admitted pixels form ragged clusters all over the frame.
     std::vector<mod::Frame> flood = mod::modulated_dot(4, none, kPool, 100.0, 9.0);
     for (int i = 0; i < kPool; ++i) {
@@ -126,7 +126,7 @@ void run_all(const tracking::Config& config, const std::vector<Scene>& scenes) {
     tracking::FrameQualityAssessor quality(config.frame_quality, mod::kRows, mod::kCols);
     tracking::BallDetector ball(config.ball, mod::kRows, mod::kCols);
 
-    const auto cycle = [](auto& detector) {
+    const auto detector_step = [](auto& detector) {
         return [&detector](const cv::Mat& frame, const tracking::FrameMetadata& meta) {
             detector.push_frame(frame, meta);
             g_sink = g_sink + (detector.detect().has_value() ? 1U : 0U);
@@ -140,16 +140,16 @@ void run_all(const tracking::Config& config, const std::vector<Scene>& scenes) {
     std::printf("%-6s %-22s %7s %7s %7s %8s   ms/frame; min/med/max over %d repeat medians\n",
                 "scene", "arm", "min", "median", "max", "p99", kRepeats);
     for (const Scene& scene : scenes) {
-        std::vector<Arm> arms = {{"detector: reference", cycle(reference), {}, {}},
-                                 {"detector: shipped", cycle(shipped), {}, {}}};
+        std::vector<Arm> arms = {{"detector: reference", detector_step(reference), {}, {}},
+                                 {"detector: shipped", detector_step(shipped), {}, {}}};
         run(scene, arms);
     }
     std::vector<Arm> arms = {
         {"loop: no laser", [&](const auto& f, const auto&) { loop(f); }, {}, {}},
         {"loop: + reference",
-         [&](const auto& f, const auto& m) { loop(f); cycle(reference)(f, m); }, {}, {}},
+         [&](const auto& f, const auto& m) { loop(f); detector_step(reference)(f, m); }, {}, {}},
         {"loop: + shipped",
-         [&](const auto& f, const auto& m) { loop(f); cycle(shipped)(f, m); }, {}, {}}};
+         [&](const auto& f, const auto& m) { loop(f); detector_step(shipped)(f, m); }, {}, {}}};
     run(scenes.front(), arms);
 }
 

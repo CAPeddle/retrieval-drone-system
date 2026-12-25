@@ -306,15 +306,70 @@ TEST(ModulationDetector, CaptureGapOverCeilingFlushes) {
     EXPECT_TRUE(r[15].has_value());
 }
 
-TEST(ModulationDetector, RefusesFramesOfAnotherShape) {
-    // The correlation reads raw rows, so a smaller frame would be read out of bounds.
-    ModulationDetector d = MakeDetector();
-    const tracking::FrameMetadata meta = modulation_fixture::detail::make_meta(1, 1);
-    for (const cv::Mat& frame :
-         {cv::Mat(kRows / 2, kCols, CV_8UC1), cv::Mat(kRows, kCols / 2, CV_8UC3),
-          cv::Mat(kRows, kCols, CV_16UC1), cv::Mat()}) {
-        EXPECT_THROW(d.push_frame(frame, meta), cv::Exception);
+// Frames the detector was not built for. The correlation reads raw rows, so a smaller
+// one in the window would be read out of bounds.
+std::vector<cv::Mat> FramesOfAnotherShape() {
+    const int three_dims[] = {kRows, kCols, 2};
+    return {cv::Mat(kRows / 2, kCols, CV_8UC1, cv::Scalar(0)),
+            cv::Mat(kRows, kCols / 2, CV_8UC3, cv::Scalar::all(0)),
+            cv::Mat(kRows, kCols, CV_16UC1, cv::Scalar(0)),
+            cv::Mat(kRows, kCols, CV_8UC4, cv::Scalar::all(0)),
+            cv::Mat(3, three_dims, CV_8UC1, cv::Scalar(0)),
+            cv::Mat()};
+}
+
+TEST(ModulationDetector, WrongShapedFrameIsDroppedAndStartsANewWindow) {
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    const auto frames = modulation_fixture::modulated_dot(10, spec, 24);
+
+    for (const cv::Mat& bad : FramesOfAnotherShape()) {
+        SCOPED_TRACE(testing::Message() << "dims " << bad.dims << ", " << bad.rows << "x"
+                                        << bad.cols << ", type " << bad.type());
+        ModulationDetector d = MakeDetector();
+        ASSERT_TRUE(RunDetector(d, {frames.begin(), frames.begin() + 12}).back().has_value());
+
+        ASSERT_NO_THROW(d.push_frame(bad, frames[12].meta));
+        EXPECT_EQ(d.dropped_frames(), 1u);
+        EXPECT_EQ(d.flush_count(), 1u);
+        EXPECT_FALSE(d.grace_complete());
+        EXPECT_FALSE(d.detect().has_value()) << "reported the window from before the drop";
+
+        // The good frames run on from the last good one, so no sequence or time gap can
+        // stand in for the flush. The new window is frames 12..19.
+        for (int i = 12; i < 24; ++i) {
+            d.push_frame(frames[i].image, frames[i].meta);
+            EXPECT_EQ(d.detect().has_value(), i >= 19) << "frame " << i;
+        }
+        EXPECT_EQ(d.flush_count(), 1u) << "the frame after the drop flushed again";
     }
+}
+
+TEST(ModulationDetector, SteadyWrongShapedFramesNeverFillTheWindow) {
+    // The main loop reports both counters once a second. One discarded window is one
+    // flush, however many bad frames follow it.
+    DotSpec spec;
+    spec.cx = 200.0;
+    spec.cy = 240.0;
+    spec.amplitude = 80.0;
+    const auto frames = modulation_fixture::modulated_dot(10, spec, 48);
+    const cv::Mat bad(kRows / 2, kCols, CV_8UC1, cv::Scalar(0));
+
+    ModulationDetector d = MakeDetector();
+    for (int i = 0; i < 40; ++i) {
+        const bool good = i < 4;
+        d.push_frame(good ? frames[i].image : bad, frames[i].meta);
+        EXPECT_FALSE(d.grace_complete()) << "frame " << i;
+        EXPECT_FALSE(d.detect().has_value()) << "frame " << i;
+    }
+    EXPECT_EQ(d.dropped_frames(), 36u);
+    EXPECT_EQ(d.flush_count(), 1u);
+
+    const auto r = RunDetector(d, {frames.begin() + 40, frames.end()});
+    EXPECT_EQ(CountDetections(r), 1);
+    EXPECT_TRUE(r.back().has_value());
 }
 
 TEST(ModulationDetector, WrapMarkerStartsANewWindow) {

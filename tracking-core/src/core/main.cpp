@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
         std::uint64_t failures_at_last_report = 0;
         std::uint64_t flushes_at_last_report = 0;
         std::uint64_t ambiguous_at_last_report = 0;
+        std::uint64_t laser_dropped_at_last_report = 0;
 
         std::signal(SIGINT, handle_stop_signal);
         std::signal(SIGTERM, handle_stop_signal);
@@ -217,21 +218,25 @@ int main(int argc, char** argv) {
                 }
                 captured_at_last_report = captured_now;
                 failures_at_last_report = failures_now;
-                // Both mean "no laser observation", which otherwise looks the same as
+                // All three mean "no laser observation", which otherwise looks the same as
                 // a laser that is switched off. This does not cover a capture rate only
                 // slightly below target_fps (about 40-50 fps at 60): those gaps stay
                 // under the flush ceiling while the window drifts off 15 Hz.
                 const std::uint64_t flushes_now = laser_detector.flush_count();
                 const std::uint64_t ambiguous_now = laser_detector.ambiguous_detections();
+                const std::uint64_t laser_dropped_now = laser_detector.dropped_frames();
                 if (flushes_now != flushes_at_last_report ||
-                    ambiguous_now != ambiguous_at_last_report) {
-                    LOG_WARN("laser detector: {} window flush(es), {} ambiguous window(s) "
-                             "in the last second",
+                    ambiguous_now != ambiguous_at_last_report ||
+                    laser_dropped_now != laser_dropped_at_last_report) {
+                    LOG_WARN("laser detector: {} window flush(es), {} ambiguous window(s), "
+                             "{} wrong-shaped frame(s) dropped in the last second",
                              flushes_now - flushes_at_last_report,
-                             ambiguous_now - ambiguous_at_last_report);
+                             ambiguous_now - ambiguous_at_last_report,
+                             laser_dropped_now - laser_dropped_at_last_report);
                 }
                 flushes_at_last_report = flushes_now;
                 ambiguous_at_last_report = ambiguous_now;
+                laser_dropped_at_last_report = laser_dropped_now;
                 last_quality_report = now;
             }
             // The observation-build seam (plan U4/KTD-6): each cycle's Observations are

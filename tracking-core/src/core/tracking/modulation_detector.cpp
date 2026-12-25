@@ -133,10 +133,16 @@ void ModulationDetector::flush() {
 
 void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& metadata) {
     // correlate() walks raw rows of the window, so a frame of another shape must not
-    // get into it. That is a programming error rather than a runtime condition, hence
-    // the throw on the hot path; OpenCV threw for it in detect() before.
-    CV_Assert(frame.size() == mask_.size() &&
-              (frame.type() == CV_8UC1 || frame.type() == CV_8UC3));
+    // get into it. Dropping one leaves a hole, so the window it interrupts goes too.
+    // rows and cols rather than size(), which is not defined for more than 2 dimensions.
+    if (frame.rows != mask_.rows || frame.cols != mask_.cols ||
+        (frame.type() != CV_8UC1 && frame.type() != CV_8UC3)) {
+        ++dropped_;
+        if (have_last_) {
+            flush();
+        }
+        return;
+    }
 
     // Window integrity (KTD-3): the window is only valid over contiguous admitted
     // frames with no oversized inter-frame capture gap. A break flushes so a

@@ -45,8 +45,10 @@ public:
     // (2 * target_fps / modulation_frequency_hz, validated integral >= 8 at load).
     ModulationDetector(const LaserConfig& config, int target_fps, int rows, int cols);
 
-    // Adds a quality-admitted 8-bit frame (grayscale or BGR, of the constructed size;
-    // anything else throws cv::Exception) to the rolling window.
+    // Adds a quality-admitted 8-bit frame (grayscale or BGR, of the constructed size)
+    // to the rolling window. Any other frame, an empty one included, is dropped and
+    // counted in dropped_frames(): it discards the window and the next good frame
+    // starts a new one. Never throws for a frame's shape.
     // Enforces sequence-number contiguity, a 1.5x-nominal-period capture-gap
     // ceiling (KTD-3) and the replay-wrap marker (R4). Any violation flushes the
     // window and this frame becomes the first of the new one, so detection resumes
@@ -70,12 +72,15 @@ public:
     // Windows dropped as >1-cluster ambiguity (KTD-6). The main loop logs it at
     // 1 Hz; it is not on the wire in system_health yet (schema change, TRK-023).
     std::uint64_t ambiguous_detections() const { return ambiguous_; }
-    // Window flushes from contiguity/gap/wrap violations (diagnostics).
+    // Windows discarded for a contiguity/gap/wrap violation or a dropped frame
+    // (diagnostics). A run of dropped frames counts once.
     std::uint64_t flush_count() const { return flushes_; }
+    // Wrong-shaped frames push_frame has dropped. The main loop logs it at 1 Hz.
+    std::uint64_t dropped_frames() const { return dropped_; }
 
 private:
     // Discards the window and resets the fill counter; push_frame calls this on
-    // every integrity violation, the wrap marker included.
+    // every integrity violation, the wrap marker and a dropped frame included.
     void flush();
 
     // Fills power_ and mask_ (KTD-2 dual gate) from the full window.
@@ -117,6 +122,7 @@ private:
 
     std::uint64_t ambiguous_ = 0;
     std::uint64_t flushes_ = 0;
+    std::uint64_t dropped_ = 0;
 };
 
 }  // namespace tracking

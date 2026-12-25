@@ -14,6 +14,7 @@ add_executable(tracking_core_tests
     test_logging.cpp
     test_logging_default_level.cpp
     test_modulation_detector.cpp
+    test_modulation_equivalence.cpp
     test_modulation_fixture.cpp
     test_pipeline_tracking.cpp
     test_safe_for_control.cpp

@@ -119,3 +119,4 @@ pip install -r requirements.txt
 | `tracking_core` | Executable | Main application (links tracking_core_lib) |
 | `tracking_core_tests` | Executable | GTest unit tests (links tracking_core_lib) |
 | `psd_strategy_bench` | Executable | TRK-009a PSD strategy benchmark (`benchmarks/`). Not part of ctest — run manually, in Release on the Pi 5 only (dev-host timings are not evidence); decision + numbers recorded in the TRK-009 ticket Log |
+| `modulation_detector_bench` | Executable | TRK-009d: shipped laser detector against its frozen predecessor (`benchmarks/`). Not part of ctest. Run alone, in Release: `modulation_detector_bench config/tracking_core.yaml`. Only Pi 5 numbers count for the 4 ms budget |

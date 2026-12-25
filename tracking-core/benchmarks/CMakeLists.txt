@@ -17,3 +17,19 @@ target_include_directories(psd_strategy_bench
     PRIVATE
         ${PROJECT_SOURCE_DIR}/tests/cpp_unit
 )
+
+# ─── modulation_detector_bench: shipped detector vs frozen reference (TRK-009d) ─
+# Also a manual binary, never registered with ctest.
+add_executable(modulation_detector_bench
+    modulation_detector_bench.cpp
+)
+
+target_link_libraries(modulation_detector_bench
+    PRIVATE
+        tracking_core_lib
+)
+
+target_include_directories(modulation_detector_bench
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/tests/cpp_unit
+)

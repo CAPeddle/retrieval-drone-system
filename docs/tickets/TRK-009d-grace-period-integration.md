@@ -46,21 +46,22 @@ U6. Validate all TRK-009 parent acceptance criteria; update parent Log on comple
   - The live loop rarely confirms any track; see TRK-035.
   - **Rejected frames now go through the predicate and the publisher.** Before, a covered lens left the last `safe: true` standing on the wire. A full camera stall still does; see TRK-036.
   - **Capture at about 41-45 fps blinds the detector without a flush**, because the gaps stay under the 25 ms ceiling while 15 Hz moves off the bin (reviewer's measurement). It fails safe but only the frame-rate log line shows it.
-- 2026-12-25: status unchanged. **Detector sped up; the 4 ms budget (U8) is still unproven, because the Pi 5 was not available.** Measured on the development host (x86, Release, one thread, `powersave` governor, load average about 2.5 from other work) with `modulation_detector_bench`: push + detect in ms per frame, median of 10 repeats of 60 frames [lowest and highest repeat], p99 over all frames.
+- 2026-12-25: status unchanged. **Detector sped up; the 4 ms budget (U8) is still unproven, because the Pi 5 was not available.** Measured on the development host (x86, Release, one thread, `powersave` governor, load average about 1.2) with `modulation_detector_bench`: push + detect in ms per frame, median of 10 repeats of 60 frames [lowest and highest repeat], p99 over all frames.
 
   | Scene | before | p99 | after | p99 |
   |---|---|---|---|---|
-  | laser on a grey scene | 4.80 [4.73, 5.79] | 7.46 | 1.24 [1.22, 1.28] | 1.35 |
-  | no laser | 5.09 [4.82, 5.37] | 7.98 | 1.24 [1.21, 1.28] | 1.42 |
-  | light switch | 4.84 [4.76, 5.01] | 5.61 | 1.24 [1.21, 1.28] | 1.42 |
-  | whole frame flickering at 15 Hz | 5.00 [4.95, 5.28] | 6.05 | 2.67 [2.65, 2.71] | 3.09 |
-  | quality gate + ball + laser detector (without laser detector: 1.12 [1.11, 1.17]) | 6.19 [6.11, 6.75] | 8.42 | 2.43 [2.38, 2.72] | 2.88 |
+  | laser on a grey scene | 4.47 [4.44, 4.50] | 4.90 | 1.16 [1.16, 1.18] | 1.24 |
+  | no laser | 4.46 [4.44, 4.75] | 5.91 | 1.15 [1.15, 1.17] | 1.22 |
+  | light switch | 4.48 [4.47, 4.59] | 5.56 | 1.15 [1.15, 1.18] | 1.37 |
+  | whole frame flickering at 15 Hz (worst found) | 5.58 [5.56, 5.65] | 6.33 | 3.44 [3.44, 3.47] | 3.72 |
+  | quality gate + ball + laser detector (without laser detector: 1.07 [1.05, 1.10]) | 5.72 [5.71, 5.83] | 6.99 | 2.25 [2.24, 2.33] | 2.80 |
 
-  - A quieter run (load average about 1.5) gave 4.53 before and 1.18 after for the laser scene, 4.72 and 2.53 for the flicker scene.
+  - With six OpenCV threads (unpinned) the laser scene goes from 3.62 to 1.25 and the flicker scene from 4.75 to 2.36.
   - **Where the time went** (4.5 ms, laser scene): connected components over the full frame 26 %, re/im accumulation 24 %, sum of squares 16 %, plain sum 9 %, everything else 25 %.
   - **The `coef != 0.0` suspicion was right.** 15 of 16 `scaleAdd` calls ran where 8 are needed, because `cos(pi/2)` evaluates to about 6e-17. In proportion to the calls saved, that alone was worth about 0.5 ms.
-  - **What changed.** 8-bit window, one row-wise pass, clustering inside the bounding box of the admitted pixels. No threshold, window length, default or predicate changed. Outputs are identical at the shipped window of 8; at other window lengths they agree to a relative 1e-5 (`ModulationEquivalence`).
-  - **Worst case.** With admitted pixels across the whole frame (light flickering at 15 Hz) the bounding box saves nothing.
-  - **What the Pi may do (estimate, not evidence).** The scalar `psd_strategy_bench` takes 2.89 ms here and 5.11 ms on the Pi, a factor of about 1.8. That would put the ordinary scenes near 2 ms and the worst case at about 4.5 to 4.7 ms, which is over budget.
+  - **What changed.** 8-bit window, one row-wise pass, clustering inside the bounding box of the admitted pixels. No threshold, window length, default or predicate changed. Outputs are identical at the shipped window of 8; at other window lengths, which nothing ships, both versions round, and a pixel sitting on a gate can fall the other way (`ModulationEquivalence`).
+  - **Worst case.** With admitted pixels across the whole frame (light flickering at 15 Hz) the bounding box saves nothing, and clustering takes about two thirds of the time.
+  - **What the Pi may do (estimate, not evidence).** The scalar `psd_strategy_bench` takes 2.89 ms here and 5.11 ms on the Pi, a factor of about 1.8. That would put the ordinary scenes near 2 ms and the worst case near 6 ms, which is over budget.
   - **Unused option.** An integer kernel for the 8-frame window alone took 0.49 ms against 0.86 ms for the general pass. It would be a second code path, so it was left out until a Pi measurement asks for it.
+  - **`cv::boundingRect` is not used on purpose.** In OpenCV 4.6 it loses edge pixels of masks whose width is not a multiple of 4. At 640 it was right, but at other widths it could turn an ambiguous window into a detection (found in review, fixed and tested).
   - **Still to run on the Pi 5:** `modulation_detector_bench`, and `ModulationEquivalence.RecordedClips` over the clip library (it skips where the clips are absent).

@@ -28,6 +28,7 @@ See [`.claude/rules/solutions.md`](../../.claude/rules/solutions.md) for the req
 
 | Date | File | Type | Applies to | Tags |
 |---|---|---|---|---|
+| 2026-12-25 | [cpp/2026-12-25-opencv-boundingrect-mask-loses-edge-pixels.md](cpp/2026-12-25-opencv-boundingrect-mask-loses-edge-pixels.md) | pattern | tracking-core | opencv, boundingrect, mask, roi, silent-failure |
 | 2026-12-24 | [workflow/2026-12-24-threshold-tests-must-read-the-shipped-value-and-probe-its-edge.md](workflow/2026-12-24-threshold-tests-must-read-the-shipped-value-and-probe-its-edge.md) | pattern | tracking-core | threshold-provenance, safety-gate, test-premise, noise-margin, testing |
 | 2026-12-24 | [workflow/2026-12-24-a-gates-name-is-not-its-coverage.md](workflow/2026-12-24-a-gates-name-is-not-its-coverage.md) | pattern | tracking-core | replay-gate, safety-gate, gate-coverage, verification-provenance, testing |
 | 2026-07-20 | [tooling-decisions/2026-07-20-model-tier-allocation-policy.md](tooling-decisions/2026-07-20-model-tier-allocation-policy.md) | reference | * | agent-workflow, model-tiers, planning, goal-execution, capability-allocation |

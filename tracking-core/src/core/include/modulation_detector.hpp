@@ -45,7 +45,8 @@ public:
     // (2 * target_fps / modulation_frequency_hz, validated integral >= 8 at load).
     ModulationDetector(const LaserConfig& config, int target_fps, int rows, int cols);
 
-    // Adds a quality-admitted frame (grayscale or BGR) to the rolling window.
+    // Adds a quality-admitted 8-bit frame (grayscale or BGR, of the constructed size;
+    // anything else throws cv::Exception) to the rolling window.
     // Enforces sequence-number contiguity, a 1.5x-nominal-period capture-gap
     // ceiling (KTD-3) and the replay-wrap marker (R4). Any violation flushes the
     // window and this frame becomes the first of the new one, so detection resumes
@@ -77,20 +78,26 @@ private:
     // every integrity violation, the wrap marker included.
     void flush();
 
-    std::optional<LaserObservation> correlate_and_extract();
+    // Fills power_ and mask_ (KTD-2 dual gate) from the full window.
+    void correlate();
+    // The single surviving cluster of mask_, or nullopt (KTD-6).
+    std::optional<LaserObservation> extract();
+    // Window sample n (0 = oldest) of the full window.
+    const cv::Mat& window_frame(int n) const { return ring_[(write_index_ + n) % window_]; }
 
     LaserConfig config_;
     int window_ = 0;
     int frames_per_cycle_ = 0;
     int detection_start_ = 0;
     std::int64_t gap_ceiling_ns_ = 0;
-    double purity_ratio_threshold_ = 0.0;  // psd_purity_min * window / 2 (unnormalised ratio)
+    float power_threshold_ = 0.0F;         // psd_power_min
+    float purity_ratio_threshold_ = 0.0F;  // psd_purity_min * window / 2 (unnormalised ratio)
 
     // DFT bin-2 coefficients over `window_` samples: Re = sum cos*x, Im = sum -sin*x.
-    std::vector<double> coef_cos_;
-    std::vector<double> coef_negsin_;
+    std::vector<float> coef_cos_;
+    std::vector<float> coef_negsin_;
 
-    // Rolling window: window_ CV_32F grayscale frames in a circular buffer.
+    // Rolling window: window_ CV_8UC1 grayscale frames in a circular buffer.
     std::vector<cv::Mat> ring_;
     int write_index_ = 0;      // next slot to overwrite == oldest frame when full
     int fill_ = 0;             // contiguous admitted pushes since last flush (capped)
@@ -98,10 +105,13 @@ private:
     std::uint64_t last_sequence_ = 0;
     std::int64_t last_timestamp_ns_ = 0;
 
-    // Pre-allocated correlation scratch (CV_32F unless noted).
-    cv::Mat gray_;             // CV_8UC1 BGR->gray target
-    cv::Mat re_, im_, power_, sum_, sumsq_, ac_, ratio_, sq_;
-    cv::Mat mask_, mask_power_, mask_purity_;  // CV_8U
+    // Pre-allocated correlation scratch: one image row of running sums, small enough to
+    // stay in the L1 cache while the window's rows stream past.
+    std::vector<float> re_, im_;
+    std::vector<int> sum_, sumsq_;
+
+    cv::Mat power_;            // CV_32F |X2|^2
+    cv::Mat mask_;             // CV_8UC1 pixels passing both gates
     cv::Mat morph_kernel_;
     cv::Mat labels_, stats_, centroids_;       // connectedComponentsWithStats outputs
 

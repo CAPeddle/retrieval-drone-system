@@ -12,7 +12,34 @@ namespace {
 // Small floor on per-pixel AC power so the purity ratio never divides by ~0 on a
 // flat region. A flat region has near-zero bin power too, so it fails the power
 // gate regardless — the floor only prevents inf/NaN, it does not admit anything.
-constexpr double kAcFloor = 1e-3;
+constexpr float kAcFloor = 1e-3F;
+
+// Correlation taps below this are zero in exact arithmetic: std::cos(pi/2) returns
+// about 6e-17, so comparing with 0.0 would skip almost none of them.
+constexpr float kZeroTap = 1e-6F;
+
+// The three loops below are the whole per-pixel cost of the detector. They are kept
+// free of branches and calls so that the compiler vectorises them (SSE2 and NEON).
+
+void add_scaled(const std::uint8_t* samples, float coef, float* acc, int cols) {
+    for (int x = 0; x < cols; ++x) {
+        acc[x] += coef * static_cast<float>(samples[x]);
+    }
+}
+
+void add_sums(const std::uint8_t* samples, int* sum, int* sumsq, int cols) {
+    for (int x = 0; x < cols; ++x) {
+        const int v = samples[x];
+        sum[x] += v;
+        sumsq[x] += v * v;
+    }
+}
+
+// AC power = sum(x^2) - sum(x)^2 / N, floored so the purity ratio stays finite.
+inline float ac_power(int sum, int sumsq, float inv_window) {
+    const float s = static_cast<float>(sum);
+    return std::max(static_cast<float>(sumsq) - s * s * inv_window, kAcFloor);
+}
 
 }  // namespace
 
@@ -40,7 +67,8 @@ ModulationDetector::ModulationDetector(const LaserConfig& config, int target_fps
     // Normalised two-sided purity is 2*|X2|^2 / (N * AC). Comparing the raw ratio
     // |X2|^2 / AC against psd_purity_min * N / 2 is the same test without scaling
     // the whole purity map each frame.
-    purity_ratio_threshold_ = config.psd_purity_min * window_ / 2.0;
+    purity_ratio_threshold_ = static_cast<float>(config.psd_purity_min * window_ / 2.0);
+    power_threshold_ = static_cast<float>(config.psd_power_min);
 
     // Modulation sits at bin 2 of the window (two periods by construction), so
     // the per-frame rotation is exp(-j * 2pi * 2 * n / N). At N=8 this is the
@@ -50,21 +78,21 @@ ModulationDetector::ModulationDetector(const LaserConfig& config, int target_fps
     coef_negsin_.resize(window_);
     for (int n = 0; n < window_; ++n) {
         const double theta = 2.0 * CV_PI * 2.0 * n / window_;
-        coef_cos_[n] = std::cos(theta);
-        coef_negsin_[n] = -std::sin(theta);
+        coef_cos_[n] = static_cast<float>(std::cos(theta));
+        coef_negsin_[n] = static_cast<float>(-std::sin(theta));
     }
 
     ring_.resize(window_);
     for (cv::Mat& slot : ring_) {
-        slot.create(rows, cols, CV_32F);
+        slot.create(rows, cols, CV_8UC1);
     }
-    gray_.create(rows, cols, CV_8UC1);
-    for (cv::Mat* m : {&re_, &im_, &power_, &sum_, &sumsq_, &ac_, &ratio_, &sq_}) {
-        m->create(rows, cols, CV_32F);
-    }
-    for (cv::Mat* m : {&mask_, &mask_power_, &mask_purity_}) {
-        m->create(rows, cols, CV_8UC1);
-    }
+    re_.resize(cols);
+    im_.resize(cols);
+    sum_.resize(cols);
+    sumsq_.resize(cols);
+    power_.create(rows, cols, CV_32F);
+    mask_.create(rows, cols, CV_8UC1);
+    labels_.create(rows, cols, CV_32S);
     morph_kernel_ = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
 }
 
@@ -76,6 +104,11 @@ void ModulationDetector::flush() {
 }
 
 void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& metadata) {
+    // correlate() walks raw rows of the window, so a frame of another shape must not
+    // get into it.
+    CV_Assert(frame.size() == mask_.size() &&
+              (frame.type() == CV_8UC1 || frame.type() == CV_8UC3));
+
     // Window integrity (KTD-3): the window is only valid over contiguous admitted
     // frames with no oversized inter-frame capture gap. A break flushes so a
     // window can never span a discontinuity. A replay wrap has to be checked by its
@@ -92,12 +125,11 @@ void ModulationDetector::push_frame(const cv::Mat& frame, const FrameMetadata& m
         }
     }
 
-    const cv::Mat* src = &frame;
     if (frame.channels() == 3) {
-        cv::cvtColor(frame, gray_, cv::COLOR_BGR2GRAY);
-        src = &gray_;
+        cv::cvtColor(frame, ring_[write_index_], cv::COLOR_BGR2GRAY);
+    } else {
+        frame.copyTo(ring_[write_index_]);
     }
-    src->convertTo(ring_[write_index_], CV_32F);
     write_index_ = (write_index_ + 1) % window_;
     if (fill_ < detection_start_) {
         ++fill_;  // saturates at detection_start_; only the >= comparisons matter
@@ -111,50 +143,66 @@ std::optional<LaserObservation> ModulationDetector::detect() {
     if (fill_ < detection_start_) {
         return std::nullopt;  // window not full / grace not complete (KTD-7)
     }
-    return correlate_and_extract();
+    correlate();
+    return extract();
 }
 
-std::optional<LaserObservation> ModulationDetector::correlate_and_extract() {
-    // Whole-Mat four-phase accumulation over the window in temporal order
-    // (oldest..newest). write_index_ points at the oldest slot once full.
-    re_.setTo(0);
-    im_.setTo(0);
-    sum_.setTo(0);
-    sumsq_.setTo(0);
-    for (int n = 0; n < window_; ++n) {
-        const cv::Mat& f = ring_[(write_index_ + n) % window_];
-        if (coef_cos_[n] != 0.0) {
-            cv::scaleAdd(f, coef_cos_[n], re_, re_);
+void ModulationDetector::correlate() {
+    const int cols = mask_.cols;
+    const float inv_window = 1.0F / static_cast<float>(window_);
+    for (int y = 0; y < mask_.rows; ++y) {
+        std::fill(re_.begin(), re_.end(), 0.0F);
+        std::fill(im_.begin(), im_.end(), 0.0F);
+        std::fill(sum_.begin(), sum_.end(), 0);
+        std::fill(sumsq_.begin(), sumsq_.end(), 0);
+        for (int n = 0; n < window_; ++n) {
+            const std::uint8_t* samples = window_frame(n).ptr<std::uint8_t>(y);
+            if (std::abs(coef_cos_[n]) > kZeroTap) {
+                add_scaled(samples, coef_cos_[n], re_.data(), cols);
+            }
+            if (std::abs(coef_negsin_[n]) > kZeroTap) {
+                add_scaled(samples, coef_negsin_[n], im_.data(), cols);
+            }
+            add_sums(samples, sum_.data(), sumsq_.data(), cols);
         }
-        if (coef_negsin_[n] != 0.0) {
-            cv::scaleAdd(f, coef_negsin_[n], im_, im_);
+
+        // KTD-2 dual gate: power must EXCEED the floor AND the raw purity ratio must
+        // exceed purity_min*N/2 (R2 "exceeds" — a pixel exactly at a floor fails, the
+        // conservative direction for a safety detector).
+        const float* re = re_.data();
+        const float* im = im_.data();
+        const int* sum = sum_.data();
+        const int* sumsq = sumsq_.data();
+        const float power_threshold = power_threshold_;
+        const float ratio_threshold = purity_ratio_threshold_;
+        float* power_row = power_.ptr<float>(y);
+        std::uint8_t* mask_row = mask_.ptr<std::uint8_t>(y);
+        for (int x = 0; x < cols; ++x) {
+            const float power = re[x] * re[x] + im[x] * im[x];  // |X2|^2
+            const float ratio = power / ac_power(sum[x], sumsq[x], inv_window);
+            power_row[x] = power;
+            mask_row[x] = ((power > power_threshold) & (ratio > ratio_threshold)) ? 255 : 0;
         }
-        cv::add(sum_, f, sum_);
-        cv::multiply(f, f, sq_);
-        cv::add(sumsq_, sq_, sumsq_);
     }
+}
 
-    // power = |X2|^2 = re^2 + im^2.
-    cv::multiply(re_, re_, power_);
-    cv::multiply(im_, im_, sq_);
-    cv::add(power_, sq_, power_);
-
-    // AC power = sum(x^2) - sum(x)^2 / N; floored so the purity ratio stays finite.
-    cv::multiply(sum_, sum_, sq_);
-    cv::addWeighted(sumsq_, 1.0, sq_, -1.0 / window_, 0.0, ac_);
-    cv::max(ac_, kAcFloor, ac_);
-    cv::divide(power_, ac_, ratio_);  // raw purity ratio = |X2|^2 / AC
-
-    // KTD-2 dual gate: power must EXCEED the floor AND the raw purity ratio must
-    // exceed purity_min*N/2 (R2 "exceeds" — a pixel exactly at a floor fails, the
-    // conservative direction for a safety detector).
-    cv::compare(power_, config_.psd_power_min, mask_power_, cv::CMP_GT);
-    cv::compare(ratio_, purity_ratio_threshold_, mask_purity_, cv::CMP_GT);
-    cv::bitwise_and(mask_power_, mask_purity_, mask_);
-    cv::morphologyEx(mask_, mask_, cv::MORPH_CLOSE, morph_kernel_);
+std::optional<LaserObservation> ModulationDetector::extract() {
+    // Closing and labelling only need the admitted pixels' bounding box. A closing
+    // never grows past that box; the margin of 2 gives the 3x3 dilation and erosion
+    // the empty surroundings they would have seen in the full frame.
+    const cv::Rect admitted = cv::boundingRect(mask_);
+    if (admitted.empty()) {
+        return std::nullopt;
+    }
+    const cv::Rect roi = cv::Rect(admitted.x - 2, admitted.y - 2, admitted.width + 4,
+                                  admitted.height + 4) &
+                         cv::Rect(0, 0, mask_.cols, mask_.rows);
+    cv::Mat mask = mask_(roi);
+    cv::Mat labels = labels_(roi);  // a view of the right size, so nothing is allocated
+    cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, morph_kernel_);
 
     const int ncomp =
-        cv::connectedComponentsWithStats(mask_, labels_, stats_, centroids_, 8, CV_32S);
+        cv::connectedComponentsWithStats(mask, labels, stats_, centroids_, 8, CV_32S);
 
     // Area-filter survivors. Fail closed on more than one (KTD-6): a modulated
     // specular ghost is indistinguishable by PSD (R-04), so ambiguity is unsafe.
@@ -178,8 +226,8 @@ std::optional<LaserObservation> ModulationDetector::correlate_and_extract() {
 
     // Single survivor: PSD-power-weighted sub-pixel centroid over the component,
     // and the peak-power pixel for phase / purity / brightness.
-    const int left = stats_.at<int>(survivor, cv::CC_STAT_LEFT);
-    const int top = stats_.at<int>(survivor, cv::CC_STAT_TOP);
+    const int left = roi.x + stats_.at<int>(survivor, cv::CC_STAT_LEFT);
+    const int top = roi.y + stats_.at<int>(survivor, cv::CC_STAT_TOP);
     const int width = stats_.at<int>(survivor, cv::CC_STAT_WIDTH);
     const int height = stats_.at<int>(survivor, cv::CC_STAT_HEIGHT);
 
@@ -214,26 +262,37 @@ std::optional<LaserObservation> ModulationDetector::correlate_and_extract() {
                                       static_cast<float>(cy / weight_sum));
     } else {  // degenerate (all-zero power in the component) — fall back to CC centroid
         obs.centroid_px =
-            cv::Point2f(static_cast<float>(centroids_.at<double>(survivor, 0)),
-                        static_cast<float>(centroids_.at<double>(survivor, 1)));
+            cv::Point2f(static_cast<float>(roi.x + centroids_.at<double>(survivor, 0)),
+                        static_cast<float>(roi.y + centroids_.at<double>(survivor, 1)));
     }
+    // correlate() keeps only the power, so redo the peak pixel's other sums.
+    float re = 0.0F;
+    float im = 0.0F;
+    int sum = 0;
+    int sumsq = 0;
+    for (int n = 0; n < window_; ++n) {
+        const int v = window_frame(n).at<std::uint8_t>(peak_y, peak_x);
+        re += coef_cos_[n] * static_cast<float>(v);
+        im += coef_negsin_[n] * static_cast<float>(v);
+        sum += v;
+        sumsq += v * v;
+    }
+    const float ac = ac_power(sum, sumsq, 1.0F / static_cast<float>(window_));
     obs.psd_power = peak_power;
-    obs.purity = 2.0 * peak_power / (window_ * static_cast<double>(ac_.at<float>(peak_y, peak_x)));
+    obs.purity = 2.0 * peak_power / (window_ * static_cast<double>(ac));
     obs.cluster_area_px = static_cast<double>(stats_.at<int>(survivor, cv::CC_STAT_AREA));
     obs.capture_timestamp_ns = last_timestamp_ns_;
 
     // Peak brightness over the ON frames only (the latest frame is dark half the
     // time). The bin-2 reconstruction at the peak pixel is proportional to
     // cos(2pi*2*n/N + arg(X2)); frames where that is positive are the ON phase.
-    const double phase =
-        std::atan2(static_cast<double>(im_.at<float>(peak_y, peak_x)),
-                   static_cast<double>(re_.at<float>(peak_y, peak_x)));
+    const double phase = std::atan2(static_cast<double>(im), static_cast<double>(re));
     double peak_brightness = 0.0;
     for (int n = 0; n < window_; ++n) {
         if (std::cos(2.0 * CV_PI * 2.0 * n / window_ + phase) <= 0.0) {
             continue;
         }
-        const double v = ring_[(write_index_ + n) % window_].at<float>(peak_y, peak_x);
+        const double v = window_frame(n).at<std::uint8_t>(peak_y, peak_x);
         peak_brightness = std::max(peak_brightness, v);
     }
     obs.peak_brightness = peak_brightness;

@@ -107,7 +107,8 @@ TEST_F(RingRejectReporterTest, NoRefusalIsLostAcrossThreads) {
     producer.join();
     reported += reporter_.poll(now + kSecond);
     EXPECT_EQ(reported, static_cast<std::uint64_t>(kFrames));
-    // A count is never visible before the shape that goes with it.
+    // Catches a missing shape. A wrong store order would almost never show up here;
+    // that rests on the release/acquire pair in FrameRingBuffer.
     EXPECT_EQ(log_.str().find("last received 0x0"), std::string::npos);
 }
 

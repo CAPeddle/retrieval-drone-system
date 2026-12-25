@@ -59,7 +59,10 @@ public:
         const Slot& probe = slots_[0];
         if (frame.rows != probe.frame.rows || frame.cols != probe.frame.cols ||
             frame.type() != probe.frame.type()) {
-            rejected_.fetch_add(1, std::memory_order_relaxed);
+            // Shape first, then the releasing count: a reader that sees the
+            // count also sees the shape of that refusal or a later one.
+            last_rejected_shape_.store(pack_shape(frame), std::memory_order_relaxed);
+            rejected_.fetch_add(1, std::memory_order_release);
             return false;
         }
         const std::uint64_t head = head_.load(std::memory_order_relaxed);
@@ -112,7 +115,21 @@ public:
     std::uint64_t drops() const { return drops_.load(std::memory_order_relaxed); }
 
     // Pushes refused because the frame's dims/type mismatched the slots.
-    std::uint64_t rejected() const { return rejected_.load(std::memory_order_relaxed); }
+    // Safe from any thread.
+    std::uint64_t rejected() const { return rejected_.load(std::memory_order_acquire); }
+
+    struct FrameShape {
+        int rows;
+        int cols;
+        int type;
+    };
+    // Shape of the most recently refused frame; meaningful once rejected() has
+    // returned non-zero. Safe from any thread.
+    FrameShape last_rejected_shape() const {
+        const std::uint64_t packed = last_rejected_shape_.load(std::memory_order_relaxed);
+        return {static_cast<int>(packed >> 36), static_cast<int>((packed >> 12) & 0xFFFFFF),
+                static_cast<int>(packed & 0xFFF)};
+    }
 
     // Approximate unread count (racy by nature; diagnostics only).
     std::size_t size() const {
@@ -127,12 +144,23 @@ private:
         FrameMetadata metadata;
     };
 
+    // One word, so a reader never mixes two frames' shapes: 24 bits each for
+    // rows and cols, 12 for the type (cv::Mat::type() uses no more).
+    static std::uint64_t pack_shape(const cv::Mat& frame) {
+        return (static_cast<std::uint64_t>(frame.rows & 0xFFFFFF) << 36) |
+               (static_cast<std::uint64_t>(frame.cols & 0xFFFFFF) << 12) |
+               static_cast<std::uint64_t>(frame.type() & 0xFFF);
+    }
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free,
+                  "the counters are read across threads without a lock");
+
     std::vector<Slot> slots_;
     std::size_t capacity_;
     std::atomic<std::uint64_t> head_{0};   // next write index (monotonic)
     std::atomic<std::uint64_t> tail_{0};   // next read index (monotonic)
     std::atomic<std::uint64_t> drops_{0};
     std::atomic<std::uint64_t> rejected_{0};
+    std::atomic<std::uint64_t> last_rejected_shape_{0};
 };
 
 }  // namespace tracking

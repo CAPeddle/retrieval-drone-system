@@ -11,6 +11,7 @@ add_executable(tracking_core_tests
     test_homography_loader.cpp
     test_replay_integration.cpp
     test_replay_source.cpp
+    test_ring_reject_reporter.cpp
     test_logging.cpp
     test_logging_default_level.cpp
     test_modulation_detector.cpp

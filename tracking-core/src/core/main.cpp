@@ -10,6 +10,7 @@
 #include "frame_ring_buffer.hpp"
 #include "frame_source.hpp"
 #include "replay_source.hpp"
+#include "ring_reject_reporter.hpp"
 #include "logging.hpp"
 #include "safe_for_control.hpp"
 #include "snapshot_builder.hpp"
@@ -166,6 +167,7 @@ int main(int argc, char** argv) {
         std::uint64_t flushes_at_last_report = 0;
         std::uint64_t ambiguous_at_last_report = 0;
         std::uint64_t laser_dropped_at_last_report = 0;
+        tracking::RingRejectReporter ring_reject_reporter(ring_buffer, steady_now_ns());
 
         std::signal(SIGINT, handle_stop_signal);
         std::signal(SIGTERM, handle_stop_signal);
@@ -177,6 +179,9 @@ int main(int argc, char** argv) {
             // clock, so REJECT bursts and frame gaps age tracks instead of
             // freezing them at Confirmed.
             const std::int64_t now_ns = steady_now_ns();
+            // Before the no-frame branch: when every frame is refused, the
+            // 1 Hz block below is never reached.
+            ring_reject_reporter.poll(now_ns);
             if (!metadata.has_value()) {
                 observations.clear();
                 tracker.update(observations, now_ns);

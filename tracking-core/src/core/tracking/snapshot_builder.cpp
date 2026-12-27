@@ -6,6 +6,28 @@
 
 namespace tracking {
 
+namespace {
+
+// The track that stands for `type` in the snapshot. A Lost track stays in the set
+// until it retires but has released its slot (plan R3), so the live track wins, of
+// which the tracker keeps at most one per laser/ball. Without one, the newest Lost
+// track is shown. Tracks are in creation order.
+const Track* published_track(const std::vector<Track>& tracks, ObjectType type) noexcept {
+    const Track* newest = nullptr;
+    for (const Track& track : tracks) {
+        if (track.type() != type) {
+            continue;
+        }
+        if (track.accepts_observations()) {
+            return &track;
+        }
+        newest = &track;
+    }
+    return newest;
+}
+
+}  // namespace
+
 SnapshotBuilder::SnapshotBuilder(const CoordinateMapper& mapper,
                                  const CoordinateConfig& coordinate)
     : mapper_(&mapper),
@@ -95,12 +117,11 @@ TrackingSnapshot SnapshotBuilder::build(const std::vector<Track>& tracks,
     snapshot.health.frames_rejected = frames_rejected_;
 
     std::uint32_t sanitised = 0;
-    for (const Track& track : tracks) {
-        if (track.type() == ObjectType::Laser && !snapshot.laser.valid) {
-            fill_slot(snapshot.laser, laser_speed_, track, now_ns, sanitised);
-        } else if (track.type() == ObjectType::Ball && !snapshot.ball.valid) {
-            fill_slot(snapshot.ball, ball_speed_, track, now_ns, sanitised);
-        }
+    if (const Track* laser = published_track(tracks, ObjectType::Laser)) {
+        fill_slot(snapshot.laser, laser_speed_, *laser, now_ns, sanitised);
+    }
+    if (const Track* ball = published_track(tracks, ObjectType::Ball)) {
+        fill_slot(snapshot.ball, ball_speed_, *ball, now_ns, sanitised);
     }
     snapshot.health.sanitised_slots = sanitised;
     return snapshot;

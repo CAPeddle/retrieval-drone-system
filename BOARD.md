@@ -10,6 +10,7 @@ Workflow defined in [README.md → Workflow](README.md#workflow). Risk register 
 ## In Progress
 - [ ] TRK-035 — Idle main-loop polls retire tracks before they confirm → [story](docs/tickets/TRK-035-idle-main-loop-polls-retire-tracks-before-they-confirm.md)
 - [ ] TRK-036 — Camera stall leaves the last safe_for_control on the wire → [story](docs/tickets/TRK-036-camera-stall-leaves-the-last-safeforcontrol-on-the-wire.md)
+- [ ] TRK-037 — Lost track hides its replacement and delays safe_for_control → [story](docs/tickets/TRK-037-lost-track-hides-its-replacement-and-delays-safeforcontrol.md)
 
 
 ## Blocked

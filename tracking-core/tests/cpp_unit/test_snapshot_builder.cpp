@@ -148,6 +148,64 @@ TEST_F(SnapshotBuilderTest, NewTrackIdResetsSpeedHistory) {
     EXPECT_FALSE(snapshot.ball.speed_valid);
 }
 
+TEST_F(SnapshotBuilderTest, LiveTrackIsPublishedInsteadOfItsLostPredecessor) {
+    // A Lost track releases its slot (plan R3) but stays in the set until it
+    // retires. Its replacement is the object the ADR-007 clauses are about.
+    std::vector<Track> tracks;
+    tracks.emplace_back(1, ball_obs_at_floor(0.0, 2.0, 0), track_config());
+    for (int i = 1; i <= 2; ++i) {
+        tracks[0].observe(ball_obs_at_floor(0.0, 2.0, i * 16 * kMs));
+        tracks[0].tick(true, i * 16 * kMs);
+    }
+    ASSERT_EQ(tracks[0].state(), tracking::TrackState::Confirmed);
+    tracks[0].age(300 * kMs);
+    ASSERT_EQ(tracks[0].state(), tracking::TrackState::Lost);
+
+    tracks.emplace_back(2, ball_obs_at_floor(0.5, 2.0, 300 * kMs), track_config());
+    tracks[1].tick(true, 300 * kMs);
+    TrackingSnapshot snapshot = builder_.build(tracks, 300 * kMs, 300 * kMs);
+    ASSERT_TRUE(snapshot.ball.valid);
+    EXPECT_EQ(snapshot.ball.track_id, 2U);
+    EXPECT_EQ(snapshot.ball.track_state,
+              static_cast<std::uint8_t>(tracking::TrackState::Provisional));
+    EXPECT_NEAR(snapshot.ball.floor_x_m, 0.5, 0.005);
+    EXPECT_FALSE(snapshot.ball.speed_valid) << "speed computed across two tracks";
+
+    for (int i = 1; i <= 2; ++i) {
+        const std::int64_t t = (300 + i * 16) * kMs;
+        tracks[0].tick(false, t);
+        tracks[1].observe(ball_obs_at_floor(0.5, 2.0, t));
+        tracks[1].tick(true, t);
+        snapshot = builder_.build(tracks, t, t);
+    }
+    ASSERT_EQ(tracks[0].state(), tracking::TrackState::Lost);
+    EXPECT_EQ(snapshot.ball.track_id, 2U);
+    EXPECT_EQ(snapshot.ball.track_state,
+              static_cast<std::uint8_t>(tracking::TrackState::Confirmed));
+    EXPECT_NEAR(snapshot.ball.age_ms, 0.0, 1e-6);
+    EXPECT_NEAR(snapshot.ball.speed_m_per_s, 0.0, 1e-3);
+}
+
+TEST_F(SnapshotBuilderTest, WithoutALiveTrackTheNewestLostOneIsPublished) {
+    std::vector<Track> tracks;
+    tracks.emplace_back(1, ball_obs_at_floor(0.0, 2.0, 0), track_config());
+    tracks.emplace_back(2, ball_obs_at_floor(0.5, 2.0, 250 * kMs), track_config());
+    for (Track& track : tracks) {
+        const std::int64_t t = track.last_observation_ns();
+        for (int i = 0; i < 2; ++i) {
+            track.observe(ball_obs_at_floor(track.id() == 1 ? 0.0 : 0.5, 2.0, t));
+        }
+        track.tick(true, t);
+        track.age(500 * kMs);
+        ASSERT_EQ(track.state(), tracking::TrackState::Lost);
+    }
+    const TrackingSnapshot snapshot = builder_.build(tracks, 500 * kMs, 500 * kMs);
+    ASSERT_TRUE(snapshot.ball.valid);
+    EXPECT_EQ(snapshot.ball.track_id, 2U);
+    EXPECT_EQ(snapshot.ball.track_state,
+              static_cast<std::uint8_t>(tracking::TrackState::Lost));
+}
+
 TEST_F(SnapshotBuilderTest, DegenerateMappingInvalidatesSlotNotNaN) {
     // A track parked outside the floor AOI: projection invalid -> slot invalid.
     std::vector<Track> tracks;

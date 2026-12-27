@@ -204,6 +204,22 @@ TEST_F(TrackerTest, StalledCameraRetiresProvisionalAtOccludeTimeout) {
     EXPECT_TRUE(tracker_.tracks().empty());
 }
 
+TEST_F(TrackerTest, FrameAfterStallDoesNotConfirmFromOldSightings) {
+    // The first frame after a stall can arrive before any poll sees the timeout.
+    cycle({make_obs(ObjectType::Ball, 100, 100, 0)}, 0);
+    cycle({make_obs(ObjectType::Ball, 100, 100, 17 * kMs)}, 17 * kMs);
+    const std::uint32_t old_id = tracker_.tracks()[0].id();
+    const std::int64_t resumed = 217 * kMs;  // ties decay (R11)
+    tracker_.age(resumed - 1);
+    ASSERT_EQ(tracker_.tracks().size(), 1U);
+
+    const auto& tracks = cycle({make_obs(ObjectType::Ball, 100, 100, resumed)}, resumed);
+    ASSERT_EQ(tracks.size(), 1U);
+    EXPECT_NE(tracks[0].id(), old_id);
+    EXPECT_EQ(tracks[0].state(), TrackState::Provisional);
+    EXPECT_EQ(tracks[0].observation_count(), 1);
+}
+
 TEST_F(TrackerTest, StalledCameraDecaysConfirmedOnSchedule) {
     confirm_ball(100, 100, 0);
     const std::int64_t last = tracker_.tracks()[0].last_observation_ns();

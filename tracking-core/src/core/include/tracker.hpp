@@ -20,7 +20,8 @@ class Tracker {
 public:
     Tracker(const TrackConfig& track_config, const GatingConfig& gating_config);
 
-    // Processes one cycle: associates `observations` to live tracks, spawns
+    // Processes one cycle: deletes Provisional tracks that have timed out,
+    // associates `observations` to live tracks, spawns
     // Provisional tracks for unmatched observations (subject to per-type
     // slots), ticks every track (observed or not), and removes Retired ones.
     // `now_ns` is the cycle's capture-clock time. Returns the active set by

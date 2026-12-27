@@ -50,6 +50,15 @@ int Tracker::type_limit(ObjectType type) noexcept {
 
 const std::vector<Track>& Tracker::update(const std::vector<Observation>& observations,
                                           std::int64_t now_ns) {
+    // The first frame after a stall can arrive before an empty poll sees the
+    // timeout; an expired sighting must not count towards confirmation.
+    for (Track& track : tracks_) {
+        if (track.state() == TrackState::Provisional) {
+            track.age(now_ns);
+        }
+    }
+    remove_retired();
+
     const std::size_t obs_count = std::min(observations.size(), kMaxObservations);
     observed_.assign(tracks_.size(), 0);
     assigned_.assign(obs_count, 0);
@@ -115,12 +124,23 @@ const std::vector<Track>& Tracker::update(const std::vector<Observation>& observ
         tracks_[t].tick(observed_[t] != 0, now_ns);
     }
 
+    remove_retired();
+    return tracks_;
+}
+
+void Tracker::age(std::int64_t now_ns) {
+    for (Track& track : tracks_) {
+        track.age(now_ns);
+    }
+    remove_retired();
+}
+
+void Tracker::remove_retired() {
     tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
                                  [](const Track& track) {
                                      return track.state() == TrackState::Retired;
                                  }),
                   tracks_.end());
-    return tracks_;
 }
 
 }  // namespace tracking

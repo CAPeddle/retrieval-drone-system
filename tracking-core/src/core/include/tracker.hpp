@@ -20,13 +20,19 @@ class Tracker {
 public:
     Tracker(const TrackConfig& track_config, const GatingConfig& gating_config);
 
-    // Processes one cycle: associates `observations` to live tracks, spawns
+    // Processes one cycle: deletes Provisional tracks that have timed out,
+    // associates `observations` to live tracks, spawns
     // Provisional tracks for unmatched observations (subject to per-type
     // slots), ticks every track (observed or not), and removes Retired ones.
     // `now_ns` is the cycle's capture-clock time. Returns the active set by
     // const reference — no per-cycle allocation once warm.
     const std::vector<Track>& update(const std::vector<Observation>& observations,
                                      std::int64_t now_ns);
+
+    // Loop iteration without a frame: ages every track on the capture clock and
+    // removes Retired ones. No camera cycle was missed, so this never counts
+    // towards the deletion of a Provisional track (plan R3/R4, TRK-035).
+    void age(std::int64_t now_ns);
 
     const std::vector<Track>& tracks() const noexcept { return tracks_; }
 
@@ -41,6 +47,8 @@ public:
     static constexpr std::size_t kMaxObservations = 16;
 
 private:
+    void remove_retired();
+
     TrackConfig track_config_;
     GatingConfig gating_config_;
     TrackIdGenerator id_generator_;

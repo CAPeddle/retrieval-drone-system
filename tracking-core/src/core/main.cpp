@@ -175,9 +175,9 @@ int main(int argc, char** argv) {
         cv::Mat frame(config.camera.height, config.camera.width, CV_8UC3);
         while (!g_stop_requested.load(std::memory_order_relaxed)) {
             const auto metadata = ring_buffer.try_pop(frame);
-            // Plan R4: the tracker ticks every loop iteration on the capture
-            // clock, so REJECT bursts and frame gaps age tracks instead of
-            // freezing them at Confirmed.
+            // Plan R4: tracks age every loop iteration on the capture clock, so
+            // REJECT bursts and frame gaps do not freeze them at Confirmed. Only
+            // a frame can count as a missed cycle (TRK-035).
             const std::int64_t now_ns = steady_now_ns();
             // Before the no-frame branch: when every frame is refused or the
             // source stops, the 1 Hz block below is never reached.
@@ -185,8 +185,7 @@ int main(int argc, char** argv) {
             source_stall_reporter.poll(now_ns, capture.frames_captured(),
                                        capture.grab_failures());
             if (!metadata.has_value()) {
-                observations.clear();
-                tracker.update(observations, now_ns);
+                tracker.age(now_ns);
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
             }

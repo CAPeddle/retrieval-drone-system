@@ -112,9 +112,6 @@ void Track::tick(bool observed, std::int64_t now_ns) {
         return;
     }
 
-    // Unobserved cycle. Age against the capture clock; ties decay (>=, R11).
-    const std::int64_t age_ns = now_ns - last_observation_ns_;
-
     if (state_ == TrackState::Provisional) {
         ++missed_cycles_;
         if (missed_cycles_ >= kProvisionalMissLimit) {
@@ -122,6 +119,22 @@ void Track::tick(bool observed, std::int64_t now_ns) {
         }
         return;
     }
+    decay(now_ns);
+}
+
+void Track::age(std::int64_t now_ns) {
+    if (state_ == TrackState::Provisional) {
+        if (now_ns - last_observation_ns_ >= occlude_timeout_ns_) {
+            state_ = TrackState::Retired;
+        }
+        return;
+    }
+    decay(now_ns);
+}
+
+void Track::decay(std::int64_t now_ns) {
+    // Age against the capture clock; ties decay (>=, R11).
+    const std::int64_t age_ns = now_ns - last_observation_ns_;
 
     // Decay cascade — each step visits the next state in order; a single tick
     // after a long gap may traverse several (plan R4), never skipping one.

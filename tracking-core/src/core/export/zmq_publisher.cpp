@@ -125,10 +125,13 @@ void ZmqPublisher::publish(const TrackingSnapshot& snapshot, double cpu_temp_c) 
     const std::int64_t steady_now = steady_ns();
     const std::int64_t capture_offset_ms =
         (steady_now - snapshot.frame_capture_timestamp_ns) / 1'000'000;
-    const std::uint64_t frame_capture_ms =
+    std::uint64_t frame_capture_ms =
         capture_offset_ms >= 0 && wall_now_ms >= static_cast<std::uint64_t>(capture_offset_ms)
             ? wall_now_ms - static_cast<std::uint64_t>(capture_offset_ms)
             : wall_now_ms;
+    if (snapshot.frame_capture_timestamp_ns == kNoFrameCaptured) {
+        frame_capture_ms = 0;
+    }
 
     json message = {
         {"schema_version", 1},

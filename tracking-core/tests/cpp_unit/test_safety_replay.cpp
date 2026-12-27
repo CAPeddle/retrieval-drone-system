@@ -38,6 +38,7 @@
 #include "modulation_fixture.hpp"
 #include "safe_for_control.hpp"
 #include "snapshot_builder.hpp"
+#include "snapshot_feed.hpp"
 #include "tracker.hpp"
 
 namespace {
@@ -86,7 +87,9 @@ public:
           artifacts_(load_fixture_artifacts()),
           mapper_(artifacts_, fx::coordinate_config(), config.ball.radius_m),
           builder_(mapper_, fx::coordinate_config()),
-          evaluator_(config.safe_for_control, config.ball.radius_m) {
+          evaluator_(config.safe_for_control, config.ball.radius_m),
+          feed_(builder_, evaluator_, ring_, config.safe_for_control.frame_stale_ms,
+                /*start_ns=*/0) {
         observations_.reserve(tracking::Tracker::kMaxObservations);
     }
 
@@ -101,9 +104,11 @@ public:
         if (result_.frames > 0) {
             // main.cpp polls about once a millisecond until the next frame (TRK-035).
             for (std::int64_t poll = t - frame_step_ns_ + kMs; poll < t; poll += kMs) {
+                feed_.check_overdue(tracker_, poll);
                 tracker_.age(poll);
             }
         }
+        feed_.check_overdue(tracker_, t);
         tracking::FrameMetadata metadata;
         metadata.capture_timestamp_ns = t;
         metadata.sequence_number = result_.frames;  // a REJECT still uses up a number
@@ -125,8 +130,7 @@ public:
                 }
             }
         }
-        tracking::TrackingSnapshot snapshot = builder_.build(tracks, t, t);
-        const tracking::SafetyResult safety = evaluator_.evaluate(snapshot, t);
+        const tracking::SafetyResult safety = feed_.publish_frame(tracks, t, t);
         result_.last_safety = safety;
         if (safety.safe) {
             ++result_.safe_true_frames;
@@ -210,6 +214,8 @@ private:
     tracking::CoordinateMapper mapper_;
     tracking::SnapshotBuilder builder_;
     tracking::SafeForControlEvaluator evaluator_;
+    tracking::SpscRing<tracking::TrackingSnapshot> ring_{4};
+    tracking::SnapshotFeed feed_;
     std::vector<tracking::Observation> observations_;
     HarnessResult result_;
 };

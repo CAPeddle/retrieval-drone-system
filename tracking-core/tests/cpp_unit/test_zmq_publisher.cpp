@@ -138,6 +138,24 @@ TEST(ZmqPublisherTest, SchemaRoundTripAndSocketContract) {
     EXPECT_EQ(safety["unsafe_reasons"][1], "LaserInTransit");
 }
 
+TEST(ZmqPublisherTest, NoFrameYetIsZeroOnTheWire) {
+    // Never a plausible capture time: the core has not received a frame (TRK-036).
+    tracking::ZmqPublisher publisher(zmq_config("tcp://127.0.0.1:25551"),
+                                     safety_config(), 0.03);
+    zmq::context_t context(1);
+    zmq::socket_t sub(context, zmq::socket_type::sub);
+    sub.set(zmq::sockopt::subscribe, "");
+    sub.connect("tcp://127.0.0.1:25551");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));  // slow joiner
+
+    publisher.publish(tracking::TrackingSnapshot{}, -1.0);
+    json message;
+    bool multipart = true;
+    ASSERT_TRUE(receive_json(sub, message, multipart)) << "no message within 2 s";
+    EXPECT_EQ(message["frame_capture_timestamp_ms"], 0);
+    EXPECT_FALSE(message["safety"]["safe"].get<bool>());
+}
+
 TEST(ZmqPublisherTest, SerialisationStaysWithinBudget) {
     // TRK-021 / plan R16: <= 0.5 ms per snapshot. Asserted in Release only
     // (the budget is a Release-on-Pi contract; Debug records the number).

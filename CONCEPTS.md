@@ -34,7 +34,7 @@ A build-and-test cycle executed natively on the deployment hardware (the Pi 5), 
 The state machine every tracked object moves through: Provisional (seen but unconfirmed) → Confirmed (enough consecutive observations to trust) → Predicted → Occluded (coasting on prediction while unobserved) → Lost (no longer accepting observations) → Retired (removed). Only a Confirmed track can satisfy the safety predicate; the decay direction is driven by time since last observation, and ties at a timer boundary always decay.
 
 ### Tracking Snapshot
-The per-frame, fixed-size summary of everything the core believes at one instant — tracked objects with floor-plane positions and uncertainties, system health, and the safety predicate's result. It is the unit the safety predicate evaluates (a pure function of one snapshot, never history) and the unit the publisher serialises onto the wire.
+The fixed-size summary of everything the core believes at one instant, built for every processed frame and, once frames are overdue, without one — tracked objects with floor-plane positions and uncertainties, system health, and the safety predicate's result. It is the unit the safety predicate evaluates (a pure function of one snapshot, never history) and the unit the publisher serialises onto the wire.
 
 ## Calibration
 

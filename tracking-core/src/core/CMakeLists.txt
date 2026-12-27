@@ -17,6 +17,7 @@ add_library(tracking_core_lib STATIC
     tracking/calibration_marker_detector.cpp
     tracking/modulation_detector.cpp
     safety/safe_for_control.cpp
+    safety/snapshot_feed.cpp
     tracking/snapshot_builder.cpp
     tracking/track.cpp
     tracking/tracker.cpp

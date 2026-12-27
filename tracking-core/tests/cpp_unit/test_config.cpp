@@ -58,6 +58,7 @@ safe_for_control:
   laser_settled_speed_m_per_s: 0.05
   alignment_tolerance_m: 0.02
   min_unsafe_dwell_ms: 200
+  frame_stale_ms: 100
 ball:
   radius_m: 0.03
   expected_radius_px_min: 10
@@ -127,6 +128,7 @@ TEST_F(ConfigTest, LoadsValidConfig) {
     EXPECT_DOUBLE_EQ(cfg.safe_for_control.age_max_ms, 50.0);
     EXPECT_DOUBLE_EQ(cfg.safe_for_control.laser_settled_speed_m_per_s, 0.05);
     EXPECT_DOUBLE_EQ(cfg.safe_for_control.alignment_tolerance_m, 0.02);
+    EXPECT_DOUBLE_EQ(cfg.safe_for_control.frame_stale_ms, 100.0);
     EXPECT_DOUBLE_EQ(cfg.ball.radius_m, 0.03);
     EXPECT_EQ(cfg.zmq.bind_address, "tcp://*:5556");
     EXPECT_EQ(cfg.calibration.intrinsics_path, "config/intrinsics.json");
@@ -141,7 +143,7 @@ TEST_F(ConfigTest, ThrowsOnMissingRequiredField) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -155,11 +157,26 @@ frame_quality: {underexposed_threshold: 20, overexposed_threshold: 240, blur_thr
     EXPECT_THROW(tracking::Config::load(write_temp(yaml)), tracking::ConfigError);
 }
 
+TEST_F(ConfigTest, FrameStaleLimitStaysBetweenAgeMaxAndOneSecond) {
+    const auto with_limit = [this](const std::string& value) {
+        std::string yaml = kValidYaml;
+        const std::string line = "  frame_stale_ms: 100\n";
+        yaml.replace(yaml.find(line), line.size(), "  frame_stale_ms: " + value + "\n");
+        return write_temp(yaml);
+    };
+    EXPECT_NO_THROW(tracking::Config::load(with_limit("50")));  // age_max_ms is 50
+    EXPECT_THROW(tracking::Config::load(with_limit("49.9")), tracking::ConfigError);
+    EXPECT_THROW(tracking::Config::load(with_limit(".nan")), tracking::ConfigError);
+    EXPECT_NO_THROW(tracking::Config::load(with_limit("1000")));
+    EXPECT_THROW(tracking::Config::load(with_limit("1000.1")), tracking::ConfigError);
+    EXPECT_THROW(tracking::Config::load(with_limit(".inf")), tracking::ConfigError);
+}
+
 TEST_F(ConfigTest, ThrowsOnMissingRequiredSection) {
     // The entire `laser` section is absent.
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -178,7 +195,7 @@ TEST_F(ConfigTest, ThrowsOnTypeMismatch) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: "not_a_number", expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -208,7 +225,7 @@ TEST_F(ConfigTest, ThrowsOnNonFiniteThreshold) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: .nan}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: .nan, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -226,7 +243,7 @@ TEST_F(ConfigTest, ThrowsOnNonPositiveRadius) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: -0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -246,7 +263,7 @@ frame_quality: {underexposed_threshold: 20, overexposed_threshold: 240, blur_thr
 std::string YamlWithCameraLaser(const std::string& camera_line,
                                 const std::string& laser_line) {
     return camera_line + "\n" + laser_line + "\n" + R"(
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -266,7 +283,7 @@ TEST_F(ConfigTest, ThrowsOnDutyCycleOutOfRange) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 5.0, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -284,7 +301,7 @@ TEST_F(ConfigTest, ThrowsOnEmptyBindAddress) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: ""}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -302,7 +319,7 @@ TEST_F(ConfigTest, ThrowsOnMissingLoggingSection) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -320,7 +337,7 @@ TEST_F(ConfigTest, ThrowsOnInvalidLogLevel) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -347,7 +364,7 @@ TEST_F(ConfigTest, ThrowsOnNonPositiveMaxFileSize) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -367,7 +384,7 @@ TEST_F(ConfigTest, ThrowsOnEmptyLogOutputDir) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -387,7 +404,7 @@ TEST_F(ConfigTest, ThrowsOnBadRingBufferCapacity) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -414,7 +431,7 @@ TEST_F(ConfigTest, ThrowsOnBadCalibrationFields) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -442,7 +459,7 @@ TEST_F(ConfigTest, ThrowsOnBadBallDetectorFields) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 )") + ball + R"(
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -461,7 +478,7 @@ TEST_F(ConfigTest, ThrowsOnInvertedExposureThresholds) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -481,7 +498,7 @@ TEST_F(ConfigTest, ThrowsOnCaptureThreadPriorityOutOfRange) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -499,7 +516,7 @@ TEST_F(ConfigTest, ThrowsOnNonPositiveFrameDimensions) {
     const std::string yaml = R"(
 camera: {device_id: 0, target_fps: 60, width: 0, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}
@@ -526,7 +543,7 @@ TEST_F(ConfigTest, ThrowsOnBadTrackFields) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 )") + track + R"(
@@ -550,7 +567,7 @@ TEST_F(ConfigTest, ThrowsOnBadGatingFields) {
         const std::string yaml = std::string(R"(
 camera: {device_id: 0, target_fps: 60, width: 640, height: 480, exposure_us: 5000}
 laser: {modulation_frequency_hz: 15.0, modulation_duty_cycle: 0.5, psd_power_min: 2500.0, psd_purity_min: 0.5, min_cluster_size_px: 4, max_cluster_size_px: 6000, grace_period_cycles: 2}
-safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200}
+safe_for_control: {age_max_ms: 50, laser_settled_speed_m_per_s: 0.05, alignment_tolerance_m: 0.02, min_unsafe_dwell_ms: 200, frame_stale_ms: 100}
 ball: {radius_m: 0.03, expected_radius_px_min: 10, expected_radius_px_max: 80, min_circularity: 0.7, detection_blur_kernel: 5, brightness_threshold: 200}
 zmq: {bind_address: "tcp://*:5556"}
 track: {confirm_threshold: 3, predict_timeout_ms: 50, occlude_timeout_ms: 200, retire_timeout_ms: 1000, max_predict_duration_ms: 100}

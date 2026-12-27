@@ -14,6 +14,7 @@
 #include "logging.hpp"
 #include "safe_for_control.hpp"
 #include "snapshot_builder.hpp"
+#include "snapshot_feed.hpp"
 #include "source_stall_reporter.hpp"
 #include "spsc_ring.hpp"
 #include "tracker.hpp"
@@ -93,13 +94,12 @@ int main(int argc, char** argv) {
                  "{:.3f}) m",
                  calibration.intrinsics.camera_id, coordinate_mapper.camera_centre()[0],
                  coordinate_mapper.camera_centre()[1], coordinate_mapper.camera_centre()[2]);
-        // TRK-020: snapshot assembly + the ADR-007 predicate, evaluated once
-        // per frame after tracking. The tracker operates in pixel space; the
-        // mapper projects at snapshot build.
+        // TRK-020: snapshot assembly + the ADR-007 predicate, evaluated after
+        // tracking on every frame, and without one once frames are overdue. The
+        // tracker operates in pixel space; the mapper projects at snapshot build.
         tracking::SnapshotBuilder snapshot_builder(coordinate_mapper, config.coordinate);
         tracking::SafeForControlEvaluator safety_evaluator(config.safe_for_control,
                                                            config.ball.radius_m);
-        bool last_published_safe = false;
 
         std::optional<tracking::CameraSource> camera;
         std::optional<tracking::ReplaySource> replay;
@@ -168,6 +168,10 @@ int main(int argc, char** argv) {
         std::uint64_t laser_dropped_at_last_report = 0;
         tracking::RingRejectReporter ring_reject_reporter(ring_buffer, steady_now_ns());
         tracking::SourceStallReporter source_stall_reporter(steady_now_ns());
+        tracking::SnapshotFeed snapshot_feed(snapshot_builder, safety_evaluator,
+                                             snapshot_ring,
+                                             config.safe_for_control.frame_stale_ms,
+                                             steady_now_ns());
 
         std::signal(SIGINT, handle_stop_signal);
         std::signal(SIGTERM, handle_stop_signal);
@@ -184,6 +188,7 @@ int main(int argc, char** argv) {
             ring_reject_reporter.poll(now_ns);
             source_stall_reporter.poll(now_ns, capture.frames_captured(),
                                        capture.grab_failures());
+            snapshot_feed.check_overdue(tracker, now_ns);
             if (!metadata.has_value()) {
                 tracker.age(now_ns);
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -264,20 +269,10 @@ int main(int argc, char** argv) {
                 }
             }
             const auto& tracks = tracker.update(observations, now_ns);
-
-            // TRK-020c: one snapshot + predicate evaluation per frame. The
-            // snapshot feeds the TRK-021 publisher in Phase D; until then only
-            // flip events surface (never per-frame logging).
-            tracking::TrackingSnapshot snapshot = snapshot_builder.build(
-                tracks, metadata->capture_timestamp_ns, now_ns);
-            const tracking::SafetyResult safety =
-                safety_evaluator.evaluate(snapshot, now_ns);
-            if (safety.safe != last_published_safe) {
-                LOG_INFO("safe_for_control -> {} (reasons=0x{:02x})", safety.safe,
-                         safety.unsafe_reasons);
-                last_published_safe = safety.safe;
-            }
-            snapshot_ring.try_push(snapshot);  // freshest-wins; never blocks
+            // A fresh clock reading: the frame has aged while it was processed, and a
+            // held-up loop must not publish it as new (TRK-036).
+            snapshot_feed.publish_frame(tracks, metadata->capture_timestamp_ns,
+                                        steady_now_ns());
         }
 
         // Clean shutdown (plan R23): capture stops first (joins), then the

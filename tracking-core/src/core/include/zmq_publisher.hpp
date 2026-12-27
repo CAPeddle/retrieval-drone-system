@@ -20,7 +20,8 @@
 //                  reset per-session state (trails, timelines) on change>,
 //   "publish_timestamp_ms": <uint64, wall-clock epoch ms>,
 //   "frame_capture_timestamp_ms": <uint64, wall-clock epoch ms, derived from
-//                  the capture clock via a per-message steady->wall offset>,
+//                  the capture clock via a per-message steady->wall offset;
+//                  0 until the first frame>,
 //   "system_health": {
 //     "tracker_state": "INITIALISING" | "RUNNING",
 //     "calibration_status": "VALID",
@@ -57,9 +58,12 @@
 //
 // Consumer staleness rule (plan R17, MANDATORY for any controlling consumer):
 // a message older than 100 ms by LOCAL receive time is stale — do not act on
-// its safe_for_control. With the heartbeat deferred (TRK-022) this rule is
-// the only staleness defence. Never compare producer wall-clock timestamps
-// against another host's clock (the Pi has no NTP).
+// its safe_for_control. When the camera stops, the core itself publishes
+// safe=false once the newest frame is safe_for_control.frame_stale_ms old, and
+// repeats it at that interval (TRK-036). With the heartbeat deferred (TRK-022)
+// this rule is still the only defence against a dead core or a lost link. Never
+// compare producer wall-clock timestamps against another host's clock (the Pi
+// has no NTP).
 
 #include <cstdint>
 #include <memory>

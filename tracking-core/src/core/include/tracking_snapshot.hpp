@@ -66,8 +66,11 @@ struct SystemHealthSnapshot {
     std::uint32_t sanitised_slots = 0;  // non-finite values invalidated (plan R8)
 };
 
+// frame_capture_timestamp_ns before the first frame; also 0 on the wire.
+constexpr std::int64_t kNoFrameCaptured = 0;
+
 struct TrackingSnapshot {
-    std::int64_t frame_capture_timestamp_ns = 0;
+    std::int64_t frame_capture_timestamp_ns = kNoFrameCaptured;
     std::int64_t snapshot_timestamp_ns = 0;
     ObjectSlot laser;
     ObjectSlot ball;

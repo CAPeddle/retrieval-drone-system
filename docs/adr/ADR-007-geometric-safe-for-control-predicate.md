@@ -55,6 +55,14 @@ To prevent chatter, once `safe_for_control` flips from `true` to `false`, it mus
 
 *Clarification (2026-07-18):* the dwell is anchored at the most recent **failing evaluation**, not only at the flip-to-false itself — while `safe_for_control` is `false`, every evaluation with any failing clause re-anchors the dwell, so flipping back to `true` requires `MIN_UNSAFE_DWELL_MS` of continuously passing evaluations. Under the anchor-only-at-flip reading, clauses alternating pass/fail at frame rate would produce a one-frame `true` window every dwell period — recurring chatter this section exists to prevent. The re-anchor rule is strictly more conservative (only adds false negatives) and matches the intended "continuous safe evaluation" acceptance in TRK-020c.
 
+### Evaluation when frames stop (clarification 2026-12-27)
+
+The predicate is evaluated for every processed frame. It is also evaluated without one when the newest processed frame is at least `FRAME_STALE_MS` old (`safe_for_control.frame_stale_ms`, default 100), measured on the capture clock from the time its grab returned, or from loop start if no frame has arrived. The result is published at once and repeated every `FRAME_STALE_MS` while frames are missing (TRK-036). Otherwise the last `true` would stand on the wire for as long as the camera is stopped.
+
+No clause changes. Ageing the tracks without a frame leaves none Confirmed, so clauses 3 and 4 fail, and each of these evaluations re-anchors the dwell. A frame that ends such a gap is processed after the failing evaluation, so `true` returns only after fresh frames and a full dwell. `FRAME_STALE_MS` may not be below `AGE_MAX_MS` or above 1000. Ages are taken after a frame has been processed, not when it was popped, so clauses 5 and 6 include the processing time.
+
+100 ms is about six frames at 60 fps. It is an estimate agreed with the owner, not a measurement; revisit it with frame gaps recorded from the real camera. A driver that delivers an old image late is not detected, because the capture time is taken when the grab returns.
+
 ### Falsifiability
 
 The predicate is falsifiable: given a recorded scenario with ground truth (e.g., a high-speed reference camera observing both laser and ball), one can independently compute whether the predicate output was correct for each frame. ADR-007 includes a v0.3 acceptance test requirement: a replay test suite must show **zero false positives** (predicate said `true` when ground truth said the laser dot was outside the ball + 2 cm envelope) across at least three recorded scenarios totalling at least 5 minutes of footage.

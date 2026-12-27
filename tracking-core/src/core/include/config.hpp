@@ -40,6 +40,7 @@ struct SafeForControlConfig {
     double laser_settled_speed_m_per_s = 0.0;
     double alignment_tolerance_m = 0.0;
     double min_unsafe_dwell_ms = 0.0;  // ADR-007 hysteresis dwell (TRK-020c).
+    double frame_stale_ms = 0.0;       // Newest frame this old: publish unsafe (TRK-036).
 };
 
 struct BallConfig {

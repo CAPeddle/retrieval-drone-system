@@ -77,6 +77,8 @@ startup with an error naming the offending field. All fields are required in v0.
 | `safe_for_control.age_max_ms` | double | Max snapshot age before the predicate goes false |
 | `safe_for_control.laser_settled_speed_m_per_s` | double | "Settled" laser speed threshold |
 | `safe_for_control.alignment_tolerance_m` | double | `ALIGNMENT_TOLERANCE_M` (2 cm default) |
+| `safe_for_control.min_unsafe_dwell_ms` | double | Continuous passing time before the predicate may go true (ADR-007) |
+| `safe_for_control.frame_stale_ms` | double | Newest frame this old → publish `safe=false` without waiting for a frame (100; an estimate; from `age_max_ms` to 1000) |
 | `ball.radius_m` | double | Ball radius in metres |
 | `ball.expected_radius_px_min` | int | TRK-010 size gate lower bound (provisional) |
 | `ball.expected_radius_px_max` | int | TRK-010 size gate upper bound (provisional) |

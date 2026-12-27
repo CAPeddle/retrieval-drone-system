@@ -14,6 +14,7 @@
 #include "logging.hpp"
 #include "safe_for_control.hpp"
 #include "snapshot_builder.hpp"
+#include "source_stall_reporter.hpp"
 #include "spsc_ring.hpp"
 #include "tracker.hpp"
 #include "tracking_snapshot.hpp"
@@ -162,12 +163,11 @@ int main(int argc, char** argv) {
         std::uint64_t processed_in_window = 0;
         std::uint64_t degraded_in_window = 0;
         std::uint64_t rejected_at_last_report = 0;
-        std::uint64_t captured_at_last_report = 0;
-        std::uint64_t failures_at_last_report = 0;
         std::uint64_t flushes_at_last_report = 0;
         std::uint64_t ambiguous_at_last_report = 0;
         std::uint64_t laser_dropped_at_last_report = 0;
         tracking::RingRejectReporter ring_reject_reporter(ring_buffer, steady_now_ns());
+        tracking::SourceStallReporter source_stall_reporter(steady_now_ns());
 
         std::signal(SIGINT, handle_stop_signal);
         std::signal(SIGTERM, handle_stop_signal);
@@ -179,9 +179,11 @@ int main(int argc, char** argv) {
             // clock, so REJECT bursts and frame gaps age tracks instead of
             // freezing them at Confirmed.
             const std::int64_t now_ns = steady_now_ns();
-            // Before the no-frame branch: when every frame is refused, the
-            // 1 Hz block below is never reached.
+            // Before the no-frame branch: when every frame is refused or the
+            // source stops, the 1 Hz block below is never reached.
             ring_reject_reporter.poll(now_ns);
+            source_stall_reporter.poll(now_ns, capture.frames_captured(),
+                                       capture.grab_failures());
             if (!metadata.has_value()) {
                 observations.clear();
                 tracker.update(observations, now_ns);
@@ -210,19 +212,6 @@ int main(int argc, char** argv) {
                 }
                 rejected_at_last_report = rejected;
                 degraded_in_window = 0;
-                // Source-health check: frames flat while grab failures grow
-                // means the camera died — surface it instead of spinning
-                // silently (recovery policy is a follow-up decision).
-                const std::uint64_t captured_now = capture.frames_captured();
-                const std::uint64_t failures_now = capture.grab_failures();
-                if (captured_now == captured_at_last_report &&
-                    failures_now > failures_at_last_report) {
-                    LOG_ERROR("camera source stalled: no frames for >=1 s, {} grab "
-                              "failure(s) accumulating",
-                              failures_now);
-                }
-                captured_at_last_report = captured_now;
-                failures_at_last_report = failures_now;
                 // All three mean "no laser observation", which otherwise looks the same as
                 // a laser that is switched off. This does not cover a capture rate only
                 // slightly below target_fps (about 40-50 fps at 60): those gaps stay

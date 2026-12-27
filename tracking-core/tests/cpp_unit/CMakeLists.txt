@@ -21,6 +21,7 @@ add_executable(tracking_core_tests
     test_safe_for_control.cpp
     test_safety_replay.cpp
     test_snapshot_builder.cpp
+    test_source_stall_reporter.cpp
     test_spsc_ring.cpp
     test_track.cpp
     test_tracker.cpp

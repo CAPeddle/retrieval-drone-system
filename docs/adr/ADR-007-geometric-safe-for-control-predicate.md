@@ -63,6 +63,12 @@ No clause changes. Ageing the tracks without a frame leaves none Confirmed, so c
 
 100 ms is about six frames at 60 fps. It is an estimate agreed with the owner, not a measurement; revisit it with frame gaps recorded from the real camera. A driver that delivers an old image late is not detected, because the capture time is taken when the grab returns.
 
+### Which track a clause reads (clarification 2026-12-27)
+
+`laser` and `ball` in the clauses mean the live track of that type: the one that still accepts observations, of which the tracker keeps at most one. A Lost track has released its slot, so it stands for the object only while no live track exists. Before TRK-037 the snapshot kept showing a Lost track until it retired, which held `safe_for_control` at `false` although every clause was met by the track that had replaced it.
+
+No clause, threshold or dwell changes. The replacement counts only sightings of its own, needs `track.confirm_threshold` of them, and `true` still needs a full dwell after the last failing evaluation.
+
 ### Falsifiability
 
 The predicate is falsifiable: given a recorded scenario with ground truth (e.g., a high-speed reference camera observing both laser and ball), one can independently compute whether the predicate output was correct for each frame. ADR-007 includes a v0.3 acceptance test requirement: a replay test suite must show **zero false positives** (predicate said `true` when ground truth said the laser dot was outside the ball + 2 cm envelope) across at least three recorded scenarios totalling at least 5 minutes of footage.

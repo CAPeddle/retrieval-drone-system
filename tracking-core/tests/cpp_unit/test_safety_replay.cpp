@@ -103,11 +103,12 @@ public:
         now_ns_ += frame_step_ns_;
         if (result_.frames > 0) {
             // main.cpp polls about once a millisecond until the next frame (TRK-035).
-            for (std::int64_t poll = t - frame_step_ns_ + kMs; poll < t; poll += kMs) {
+            for (std::int64_t poll = last_frame_ns_ + kMs; poll < t; poll += kMs) {
                 feed_.check_overdue(tracker_, poll);
                 tracker_.age(poll);
             }
         }
+        last_frame_ns_ = t;
         feed_.check_overdue(tracker_, t);
         tracking::FrameMetadata metadata;
         metadata.capture_timestamp_ns = t;
@@ -144,6 +145,9 @@ public:
             }
         }
     }
+
+    // The camera delivers nothing for `extra_ns` on top of the normal frame gap.
+    void stall(std::int64_t extra_ns) { now_ns_ += extra_ns; }
 
     const HarnessResult& result() const { return result_; }
     std::int64_t now_ns() const { return now_ns_; }
@@ -206,6 +210,7 @@ private:
     std::int64_t frame_step_ns_;
     LaserInput laser_input_;
     std::int64_t now_ns_ = 0;
+    std::int64_t last_frame_ns_ = 0;
     tracking::FrameQualityAssessor quality_;
     tracking::BallDetector detector_;
     tracking::ModulationDetector laser_detector_;
@@ -492,6 +497,51 @@ TEST(LaserDetectorChain, WindowNeverSpansAReplayWrap) {
     }
     harness.process(clip[7]);
     EXPECT_EQ(harness.result().laser_observations, first_pass + 1);
+}
+
+TEST(LaserDetectorChain, SafeReturnsOneDwellAfterTheTracksConfirmAgain) {
+    // TRK-037. A stall empties the laser window; by the time it has refilled, the
+    // old laser track is Lost. Safe must then wait for a new track's own sightings
+    // and a full dwell, but not for the Lost track to retire.
+    const tracking::Config config = shipped_config();
+    const auto dwell_ns =
+        static_cast<std::int64_t>(config.safe_for_control.min_unsafe_dwell_ms * kMs);
+    for (const int stall_ms : {100, 120, 150, 200, 300, 400, 700, 1200}) {
+        SCOPED_TRACE(stall_ms);
+        SafetyHarness harness(config, mod::kFramePeriodNs, LaserInput::Detected);
+        LaserScene scene(9);
+        LaserScene::Contents contents;
+        contents.laser = true;
+        for (int i = 0; i < 40; ++i) {
+            harness.process(scene.frame(i, contents));
+        }
+        ASSERT_TRUE(harness.result().last_safety.safe);
+        const std::uint64_t sightings_before = harness.result().laser_observations;
+        const std::uint64_t confirmed_before = harness.result().laser_confirmed_frames;
+        harness.stall(stall_ms * kMs);
+
+        std::int64_t confirmed_ns = -1;
+        std::int64_t safe_ns = -1;
+        for (int i = 0; i < 90 && safe_ns < 0; ++i) {
+            const std::int64_t t = harness.now_ns();
+            harness.process(scene.frame(40 + i, contents));
+            const HarnessResult& result = harness.result();
+            if (confirmed_ns < 0 && result.laser_confirmed_frames > confirmed_before) {
+                confirmed_ns = t;
+                EXPECT_EQ(result.laser_observations - sightings_before,
+                          static_cast<std::uint64_t>(config.track.confirm_threshold))
+                    << "confirmed on something other than sightings after the stall";
+            }
+            if (result.last_safety.safe) {
+                safe_ns = t;
+            }
+        }
+        ASSERT_GE(confirmed_ns, 0);
+        ASSERT_GE(safe_ns, 0) << "safe never returned";
+        // The last failing evaluation is the one before the confirming frame.
+        EXPECT_GE(safe_ns - confirmed_ns, dwell_ns - mod::kFramePeriodNs);
+        EXPECT_LE(safe_ns - confirmed_ns, dwell_ns + mod::kFramePeriodNs);
+    }
 }
 
 TEST(LaserDetectorChain, LaserFreeMotionProducesNoLaser) {

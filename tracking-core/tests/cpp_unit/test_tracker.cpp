@@ -167,6 +167,57 @@ TEST_F(TrackerTest, RetiredTracksAreRemoved) {
     EXPECT_TRUE(tracker_.tracks().empty());
 }
 
+// ── Loop iterations without a frame (TRK-035) ────────────────────────────────
+
+TEST_F(TrackerTest, ConfirmsAtThresholdWithIdlePollsBetweenFrames) {
+    for (int frame = 0; frame < 3; ++frame) {
+        const std::int64_t t = frame * 17 * kMs;
+        cycle({make_obs(ObjectType::Ball, 100, 100, t)}, t);
+        ASSERT_EQ(tracker_.tracks().size(), 1U);
+        EXPECT_EQ(tracker_.tracks()[0].observation_count(), frame + 1);
+        EXPECT_EQ(tracker_.tracks()[0].state(),
+                  frame < 2 ? TrackState::Provisional : TrackState::Confirmed);
+        for (int ms = 1; ms < 17; ++ms) {
+            tracker_.age(t + ms * kMs);
+        }
+    }
+}
+
+TEST_F(TrackerTest, TwoFramesWithoutTheObjectStillDeleteProvisional) {
+    cycle({make_obs(ObjectType::Ball, 100, 100, 0)}, 0);
+    tracker_.age(5 * kMs);
+    cycle({}, 17 * kMs);
+    tracker_.age(22 * kMs);
+    ASSERT_EQ(tracker_.tracks().size(), 1U);  // 1 missed
+    cycle({}, 34 * kMs);
+    EXPECT_TRUE(tracker_.tracks().empty());   // 2 missed
+}
+
+TEST_F(TrackerTest, StalledCameraRetiresProvisionalAtOccludeTimeout) {
+    // An old sighting must not count towards confirming what is seen after the stall.
+    cycle({make_obs(ObjectType::Ball, 100, 100, 0)}, 0);
+    tracker_.age(100 * kMs);
+    tracker_.age(200 * kMs - 1);
+    ASSERT_EQ(tracker_.tracks().size(), 1U);
+    EXPECT_EQ(tracker_.tracks()[0].state(), TrackState::Provisional);
+    tracker_.age(200 * kMs);  // ties decay (R11)
+    EXPECT_TRUE(tracker_.tracks().empty());
+}
+
+TEST_F(TrackerTest, StalledCameraDecaysConfirmedOnSchedule) {
+    confirm_ball(100, 100, 0);
+    const std::int64_t last = tracker_.tracks()[0].last_observation_ns();
+    const auto state_at = [&](std::int64_t age_ms) {
+        tracker_.age(last + age_ms * kMs);
+        return tracker_.tracks()[0].state();
+    };
+    EXPECT_EQ(state_at(1), TrackState::Predicted);
+    EXPECT_EQ(state_at(50), TrackState::Occluded);
+    EXPECT_EQ(state_at(200), TrackState::Lost);
+    tracker_.age(last + 1000 * kMs);
+    EXPECT_TRUE(tracker_.tracks().empty());
+}
+
 TEST_F(TrackerTest, NewTrackIdsNeverReuseOldOnes) {
     const std::uint32_t first = confirm_ball(100, 100, 0);
     const std::int64_t last = tracker_.tracks()[0].last_observation_ns();

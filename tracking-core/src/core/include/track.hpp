@@ -70,6 +70,13 @@ public:
     // Occluded -> Lost in order, per plan R4) but never skip a state.
     void tick(bool observed, std::int64_t now_ns);
 
+    // Time passed without a frame (TRK-035): the same timed decay as an
+    // unobserved tick(), but not a missed cycle. A Provisional track has no
+    // decay chain, so it retires at occlude_timeout_ms, the age at which any
+    // other track releases its slot: a sighting from before a camera stall must
+    // not count towards confirmation after it.
+    void age(std::int64_t now_ns);
+
     std::uint32_t id() const noexcept { return id_; }
     ObjectType type() const noexcept { return type_; }
     TrackState state() const noexcept { return state_; }
@@ -122,7 +129,8 @@ private:
     std::int64_t retire_timeout_ns_ = 0;
     std::int64_t max_predict_duration_ns_ = 0;
 
-    void predict(std::int64_t now_ns);  // TRK-016, called from tick() while coasting
+    void decay(std::int64_t now_ns);    // timed transitions after Provisional
+    void predict(std::int64_t now_ns);  // TRK-016, called from decay() while coasting
 };
 
 }  // namespace tracking

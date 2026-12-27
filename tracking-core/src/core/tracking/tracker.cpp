@@ -115,12 +115,23 @@ const std::vector<Track>& Tracker::update(const std::vector<Observation>& observ
         tracks_[t].tick(observed_[t] != 0, now_ns);
     }
 
+    remove_retired();
+    return tracks_;
+}
+
+void Tracker::age(std::int64_t now_ns) {
+    for (Track& track : tracks_) {
+        track.age(now_ns);
+    }
+    remove_retired();
+}
+
+void Tracker::remove_retired() {
     tracks_.erase(std::remove_if(tracks_.begin(), tracks_.end(),
                                  [](const Track& track) {
                                      return track.state() == TrackState::Retired;
                                  }),
                   tracks_.end());
-    return tracks_;
 }
 
 }  // namespace tracking

@@ -28,6 +28,11 @@ public:
     const std::vector<Track>& update(const std::vector<Observation>& observations,
                                      std::int64_t now_ns);
 
+    // Loop iteration without a frame: ages every track on the capture clock and
+    // removes Retired ones. No camera cycle was missed, so this never counts
+    // towards the deletion of a Provisional track (plan R3/R4, TRK-035).
+    void age(std::int64_t now_ns);
+
     const std::vector<Track>& tracks() const noexcept { return tracks_; }
 
     // Per-type live-track limits (plan R2): single laser and ball in v0.3; a
@@ -41,6 +46,8 @@ public:
     static constexpr std::size_t kMaxObservations = 16;
 
 private:
+    void remove_retired();
+
     TrackConfig track_config_;
     GatingConfig gating_config_;
     TrackIdGenerator id_generator_;

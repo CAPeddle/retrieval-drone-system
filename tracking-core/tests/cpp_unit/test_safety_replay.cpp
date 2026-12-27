@@ -98,6 +98,12 @@ public:
                  bool wrapped = false) {
         const std::int64_t t = now_ns_;
         now_ns_ += frame_step_ns_;
+        if (result_.frames > 0) {
+            // main.cpp polls about once a millisecond until the next frame (TRK-035).
+            for (std::int64_t poll = t - frame_step_ns_ + kMs; poll < t; poll += kMs) {
+                tracker_.age(poll);
+            }
+        }
         tracking::FrameMetadata metadata;
         metadata.capture_timestamp_ns = t;
         metadata.sequence_number = result_.frames;  // a REJECT still uses up a number

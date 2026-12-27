@@ -1,10 +1,10 @@
 ---
 id: TRK-035
-status: backlog
+status: in-progress
 subsystem: tracking-core
 tier: design
 created: 2026-12-24
-updated: 2026-12-24
+updated: 2026-12-27
 spec: null
 plan: null
 blockers: []
@@ -46,3 +46,9 @@ U4. Re-run the replay gates and the `--replay` measurement above.
 ## Log
 
 - 2026-12-24: created. Status: backlog. Found while running the real binary for TRK-009d.
+- 2026-12-27: backlog → in-progress. The owner agreed that an empty poll is not a missed cycle; implemented in a draft PR.
+- 2026-12-27: status unchanged. **Empty polls no longer count as missed cycles.** `Tracker::age()` replaces the empty `update()` in the idle branch. Confirmed and later states decay on the capture clock as before. A Provisional track is deleted after two frames without it, as before, or once it is `occlude_timeout_ms` (200 ms) old while no frame arrives, so that a sighting from before a camera stall cannot count towards confirmation after it. Using that existing limit is an implementation choice, not a measured value.
+  - **Tests.** `SafetyHarness` now polls once per millisecond between frames, like `main.cpp`. With the old behaviour that alone fails six existing safety tests; it ticked once per frame before, which hid the fault.
+  - **Measured on the development host** (x86, Release, `--replay`, 60 fps, 3.8 s runs, synthetic clips): still ball with an aligned 15 Hz laser, safe in 0 of 6 runs before and 6 of 6 after, 0.35-0.38 s from the calibration log line. Laser 30 cm from the ball: never safe, 3 runs before and 3 after.
+  - No threshold, default or `safe_for_control` rule changed. But the live process now does reach `safe_for_control=true`, so the open hole in TRK-036 (a stalled camera leaves the last `safe: true` on the wire) matters more.
+  - **Still to run on the Pi 5:** `tools/pi5-remote-test.sh` with the recorded clips; the 20 tests that need footage or its library skip on the development host.

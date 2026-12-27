@@ -36,8 +36,8 @@ The pipeline currently ends at detection: `main.cpp` runs capture → quality ga
 
 - R1. A `Track` carries the ADR-defined lifecycle: Provisional → Confirmed (after `track.confirm_threshold` observations) → Predicted → Occluded → Lost → Retired, driven by configurable timeouts, with monotonically increasing never-reused track IDs.
 - R2. Observation association is strictly type-keyed: an observation of type T is only ever associated with a track of type T, nearest-within-gate (`gating.max_distance_px`), else it spawns a new Provisional track. Cross-type capture (a ball observation feeding the laser track) must be structurally impossible.
-- R3. Re-entry policy: a Predicted or Occluded track returns to Confirmed on one associated observation. A Lost track accepts no associations and releases its per-type slot immediately on entering Lost; a new observation spawns a fresh Provisional track. A Provisional track that misses 2 consecutive cycles is deleted.
-- R4. Lifecycle timers derive from capture timestamps (`steady_clock` ns); the tracker ticks every loop iteration regardless of frame admission, so REJECT bursts age tracks rather than freezing them. Prediction uses constant velocity, capped at `track.max_predict_duration_ms`, with uncertainty growing over prediction time.
+- R3. Re-entry policy: a Predicted or Occluded track returns to Confirmed on one associated observation. A Lost track accepts no associations and releases its per-type slot immediately on entering Lost; a new observation spawns a fresh Provisional track. A Provisional track that misses 2 consecutive cycles is deleted; a cycle is a processed frame, admitted or rejected, never a loop iteration without one (clarified 2026-12-27, TRK-035).
+- R4. Lifecycle timers derive from capture timestamps (`steady_clock` ns); tracks age every loop iteration regardless of frame admission, so REJECT bursts and frame gaps age tracks rather than freezing them. While no frame arrives, a Provisional track is deleted at `track.occlude_timeout_ms` (TRK-035). Prediction uses constant velocity, capped at `track.max_predict_duration_ms`, with uncertainty growing over prediction time.
 
 **Coordinate mapping**
 
@@ -146,7 +146,7 @@ Track lifecycle state machine (R1–R4; every edge is a unit-test case):
 stateDiagram-v2
   [*] --> Provisional : first observation (new ID)
   Provisional --> Confirmed : observation_count >= confirm_threshold
-  Provisional --> [*] : 2 consecutive missed cycles (deleted)
+  Provisional --> [*] : 2 consecutive missed frames, or no frame until age >= occlude_timeout_ms (deleted)
   Confirmed --> Predicted : missed cycle, age < predict_timeout_ms
   Predicted --> Confirmed : associated observation
   Predicted --> Occluded : age >= predict_timeout_ms

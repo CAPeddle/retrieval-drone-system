@@ -4,7 +4,7 @@ status: backlog
 subsystem: tracking-core
 tier: small
 created: 2026-05-31
-updated: 2026-12-25
+updated: 2027-01-02
 depends_on:
   - "TRK-009c"
 spec: null
@@ -22,7 +22,7 @@ Child of TRK-009. Implements the startup grace period (ADR-005: 2 full modulatio
 - Grace period state reflected in `system_health.tracker_state = INITIALISING` until complete.
 - Detector integrated into pipeline: consumer thread calls `push_frame()` then `detect()` after quality assessment passes.
 - End-to-end test: synthetic modulated sequence → correct detection after grace period, no detection during grace period.
-- Performance test: full detect cycle (push + correlate + cluster + centroid) ≤ 4 ms on Pi 5.
+- Performance test: full detect cycle (push + correlate + cluster + centroid), median per frame on Pi 5 in Release: ≤ 4 ms for normal scenes, ≤ 6 ms pinned to one core for whole-frame flicker.
 - All parent TRK-009 acceptance criteria validated.
 - Config field: `laser.grace_period_cycles` (default 2).
 
@@ -32,7 +32,7 @@ U1. Add frame counter to `ModulationDetector`; suppress `detect()` output until 
 U2. Surface grace period state via a `is_initialising() -> bool` method for system health to read.
 U3. Integrate detector into the pipeline's frame-processing loop (after frame quality assessment, before tracking).
 U4. End-to-end unit test: full synthetic sequence through quality → detect → output.
-U5. Performance benchmark: time the full `detect()` path on Pi 5 representative frames, assert ≤ 4 ms.
+U5. Performance benchmark: time the full `detect()` path on Pi 5 representative frames, assert the limits in Acceptance (≤ 4 ms for normal scenes, ≤ 6 ms pinned for whole-frame flicker).
 U6. Validate all TRK-009 parent acceptance criteria; update parent Log on completion.
 
 ## Log
@@ -69,3 +69,19 @@ U6. Validate all TRK-009 parent acceptance criteria; update parent Log on comple
   - **Logging.** `dropped_frames()` counts them, and the main loop adds the count to its existing once-a-second laser detector warning, so a steady stream gives one line a second. A run of dropped frames counts as one window flush.
   - **Second line of defence.** In the live loop `FrameRingBuffer::try_push` already refuses such a frame, so the detector should never see one. The buffer's own `rejected()` count is not logged anywhere; that was so before and is unchanged.
   - No threshold, default, window length or `safe_for_control` rule changed.
+- 2027-01-02: status unchanged. **Whole-frame flicker gets its own limit: 6 ms, pinned to one core (owner's decision). Normal scenes stay at 4 ms.** Both limits apply to the median detector time per frame (push + detect) on the Pi 5 in Release; the p99 is reported beside it. R10 in the plan and the TRK-009 acceptance say the same.
+
+  Measured on the Pi 5 on 2027-01-01 at 21ae5e6 with `modulation_detector_bench`, in ms per frame: five runs pinned (`taskset -c 3`) and five unpinned (four OpenCV threads), each of 10 repeats of 60 frames. Median of the run medians [lowest and highest repeat], worst p99 of the five runs.
+
+  | Scene | pinned | p99 | unpinned | p99 | limit |
+  |---|---|---|---|---|---|
+  | laser on a grey scene | 2.40 [2.39, 2.40] | 2.44 | 2.28 [2.27, 2.28] | 2.32 | 4 |
+  | no laser | 2.37 [2.37, 2.38] | 2.41 | 2.24 [2.23, 2.24] | 2.28 | 4 |
+  | light switch | 2.37 [2.37, 2.38] | 2.41 | 2.24 [2.23, 2.24] | 2.27 | 4 |
+  | whole frame flickering at 15 Hz | 5.47 [5.47, 5.49] | 5.57 | 3.99 [3.98, 4.02] | 4.18 | 6, pinned |
+
+  - **Reason.** Flicker over the whole frame is an exceptional scene, and it still fits the 16.7 ms frame. The quality gate and ball detector took 3.19 ms pinned on the laser scene; added to 5.47 ms that is about 8.7 ms. This is a sum, not a measurement: the full loop was not timed on the flicker scene.
+  - **Conditions.** `ondemand` governor, 2.4 GHz under load, at most 61.5 °C, no throttling. At a lower clock the times grow. The live loop sleeps between frames and its clock was not measured.
+  - **The live loop is not pinned.** Only the capture thread is, so neither column is the live loop's own figure.
+  - **Recorded clips.** `tools/pi5-remote-test.sh` passed in both builds: 287 tests, 283 passed, 0 failed, 4 skipped. `ModulationEquivalence.RecordedClips` ran. The skips are `LaserDetectorReplayGate` on the four badly exposed clips, where the quality gate rejects every frame.
+  - **Still open.** The timing assertion (U8) is not written. No clip contains a laser, so detection of a real laser, and `safe_for_control` with one, still need a session with the real camera.

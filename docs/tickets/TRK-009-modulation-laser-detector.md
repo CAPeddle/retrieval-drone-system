@@ -37,7 +37,7 @@ Key ADR-005 requirements:
   6. If multiple clusters pass, select the brightest (secondary disambiguation per ADR-005 R-04).
 - Grace period: first `2 * (fps / modulation_freq)` frames produce no detections (returns empty).
 - `LaserObservation` struct: `centroid_px` (float x, y), `confidence` (PSD power normalised), `cluster_size_px`, `peak_brightness`.
-- Processing time ≤ 4 ms per frame on Pi 5 for 640×480 (budgeted in the 16.6 ms frame budget).
+- Median processing time per frame on Pi 5 (Release) for 640×480: ≤ 4 ms for normal scenes, ≤ 6 ms pinned to one core for whole-frame flicker (budgeted in the 16.6 ms frame budget). Flicker limit added 2027-01-02, see the TRK-009d Log.
 - Unit tests with synthetic modulated signal: known 15 Hz pattern → detected; static bright spot → not detected; two modulated clusters → brighter selected.
 - No heap allocation in `detect()` — pre-allocated working buffers at construction.
 

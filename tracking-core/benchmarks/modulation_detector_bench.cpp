@@ -1,7 +1,8 @@
 // TRK-009d / U8: cost of the shipped laser detector against the frozen reference.
 //
-// Times push_frame() + detect() per frame (the R10 definition, budget 4 ms on the
-// Pi 5), then the per-frame loop (quality gate + ball detector) without a laser
+// Times push_frame() + detect() per frame (the R10 definition). Limits on the median on
+// the Pi 5: 4 ms for normal scenes, 6 ms pinned for whole-frame flicker ("flood" below).
+// Then it times the per-frame loop (quality gate + ball detector) without a laser
 // detector, with the reference and with the shipped one. The arms alternate inside
 // every repeat, so a change in machine load hits all of them alike.
 //
